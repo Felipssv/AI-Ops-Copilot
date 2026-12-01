@@ -232,7 +232,14 @@ class ToolRegistry:
         raw_payload = comparison.model_dump()
         results = raw_payload.get("results", [])
         summary = (
-            {"highest": results[0], "lowest": results[-1]} if results else {}
+            {
+                "highest": results[0],
+                "lowest": results[-1],
+                "highest_text": f"{results[0]['group']} ({results[0]['value']})",
+                "lowest_text": f"{results[-1]['group']} ({results[-1]['value']})",
+            }
+            if results
+            else {}
         )
         return {
             "dataset_id": raw_payload["dataset_id"],
