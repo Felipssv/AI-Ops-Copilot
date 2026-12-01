@@ -47,6 +47,46 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
 
 ---
 
+## Fluxo Completo da Aplicação
+
+```mermaid
+flowchart TD
+    UI["Streamlit Dashboard (app/dashboard.py)"] -->|"HTTP JSON (/api/v1)"| API["FastAPI (api/main.py)"]
+
+    subgraph F1 ["1. Fluxo de Dados e Qualidade"]
+        API -->|"POST /datasets/generate"| GEN["Gerador Sintético"]
+        API -->|"POST /datasets (CSV)"| CSV["CSV Loader (SHA-256)"]
+        GEN & CSV -->|"POST /datasets/{id}/validate"| VAL["Validador de Qualidade (6 regras)"]
+        VAL -->|"valid_df"| ANA["Analytics Determinístico (Overview & Grupos)"]
+    end
+
+    subgraph F2 ["2. Fluxo de Machine Learning"]
+        VAL -->|"POST /ml/experiments"| SPLIT["Split 70/15/15 (Sem Data Leakage)"]
+        SPLIT --> TRAIN["Treino: Baseline vs LogReg / RF / HistGB"]
+        TRAIN -->|"Melhor na Validação"| JOB["Artefato .joblib (artifacts/models)"]
+        API -->|"POST /ml/predict"| PRED["Predictor (OrderPredictionFeatures)"]
+        JOB --> PRED
+    end
+
+    subgraph F3 ["3. Fluxo do Chatbot (Agente + LLM Local)"]
+        API -->|"POST /agent/chat (+ últimas 6 msgs)"| ORCH["AgentOrchestrator.run"]
+        ORCH --> CR["Context Resolver (Reescreve continuações)"]
+        CR --> TR["Time Resolver (Datas e horas relativas)"]
+        TR --> OLL["Ollama Local (127.0.0.1:11434, temp=0.0)"]
+        OLL -->|"action: call_tool (máx 3x)"| TREG["ToolRegistry (4 ferramentas + filtro temporal)"]
+        TREG -->|"summary + dados exatos (call_id)"| OLL
+        OLL -->|"action: final_answer"| EVal["Response Validator (Checa result_reference)"]
+    end
+
+    subgraph F4 ["4. Persistência e Benchmark"]
+        API -->|"POST /benchmarks/agent"| BENCH["Benchmark Runner (30 perguntas)"]
+        BENCH --> ORCH
+        GEN & VAL & TRAIN & EVal & BENCH --> PG[("PostgreSQL (6 tabelas JSONB)")]
+    end
+```
+
+---
+
 ## Roadmap de Desenvolvimento
 
 - [x] **Fase 0 — Definição:** Especificação de requisitos, arquitetura, contratos e dicionário de dados (`B03`).
