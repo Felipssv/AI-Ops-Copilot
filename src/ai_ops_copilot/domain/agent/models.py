@@ -31,6 +31,11 @@ class EvidenceItem(BaseModel):
     statement: str
     result_reference: str | None = None
 
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
 class LLMTurnResponse(BaseModel):
     action: Literal["call_tool", "final_answer"]
     tool_call: ToolCallRequest | None = None

@@ -29,6 +29,10 @@ _FILTERABLE_COLUMNS = frozenset(
 
 class GetOverviewArgs(BaseModel):
     dataset_id: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    start_hour: int | None = None
+    end_hour: int | None = None
 
 
 class CompareGroupsArgs(BaseModel):
@@ -36,6 +40,10 @@ class CompareGroupsArgs(BaseModel):
     group_by: GroupByDimension
     metric: AnalyticsMetric
     filters: dict[str, Any] | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    start_hour: int | None = None
+    end_hour: int | None = None
 
 
 class PredictDelayRiskArgs(BaseModel):
@@ -139,12 +147,56 @@ class ToolRegistry:
                 details={"errors": exc.errors()},
             ) from exc
 
+    def _apply_time_filters(
+        self,
+        df: pd.DataFrame,
+        start_date: str | None,
+        end_date: str | None,
+        start_hour: int | None,
+        end_hour: int | None,
+    ) -> pd.DataFrame:
+        if not any(v is not None for v in (start_date, end_date, start_hour, end_hour)):
+            return df
+
+        filtered = enrich_orders_features(df)
+        dt_series = pd.to_datetime(filtered["created_at"])
+
+        if start_date is not None:
+            filtered = filtered.loc[dt_series.dt.date >= pd.to_datetime(start_date).date()]
+            dt_series = pd.to_datetime(filtered["created_at"])
+        if end_date is not None:
+            filtered = filtered.loc[dt_series.dt.date <= pd.to_datetime(end_date).date()]
+        if start_hour is not None:
+            filtered = filtered.loc[filtered["hour_of_day"] >= start_hour]
+        if end_hour is not None:
+            filtered = filtered.loc[filtered["hour_of_day"] <= end_hour]
+
+        if filtered.empty:
+            raise DomainError(
+                code="NO_DATA_FOR_PERIOD",
+                message="Não há registros no dataset para o período de tempo informado.",
+                details={
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "start_hour": start_hour,
+                    "end_hour": end_hour,
+                },
+            )
+        return filtered
+
     def _run_get_overview(
         self, raw_args: dict[str, Any], context: AgentExecutionContext
     ) -> dict[str, Any]:
         args: GetOverviewArgs = self._validate_args(GetOverviewArgs, raw_args)  # type: ignore[assignment]
         target_id = args.dataset_id or context.dataset_id
-        overview = compute_overview_metrics(context.orders_df, dataset_id=target_id)
+        df = self._apply_time_filters(
+            context.orders_df,
+            args.start_date,
+            args.end_date,
+            args.start_hour,
+            args.end_hour,
+        )
+        overview = compute_overview_metrics(df, dataset_id=target_id)
         return overview.model_dump()
 
     def _run_compare_groups(
@@ -152,7 +204,13 @@ class ToolRegistry:
     ) -> dict[str, Any]:
         args: CompareGroupsArgs = self._validate_args(CompareGroupsArgs, raw_args)  # type: ignore[assignment]
         target_id = args.dataset_id or context.dataset_id
-        df = context.orders_df
+        df = self._apply_time_filters(
+            context.orders_df,
+            args.start_date,
+            args.end_date,
+            args.start_hour,
+            args.end_hour,
+        )
 
         if args.filters:
             df = enrich_orders_features(df)
@@ -171,7 +229,18 @@ class ToolRegistry:
             group_by=args.group_by,
             metric=args.metric,
         )
-        return comparison.model_dump()
+        raw_payload = comparison.model_dump()
+        results = raw_payload.get("results", [])
+        summary = (
+            {"highest": results[0], "lowest": results[-1]} if results else {}
+        )
+        return {
+            "dataset_id": raw_payload["dataset_id"],
+            "group_by": raw_payload["group_by"],
+            "metric": raw_payload["metric"],
+            "summary": summary,
+            "results": results,
+        }
 
     def _run_predict_delay_risk(
         self, raw_args: dict[str, Any], context: AgentExecutionContext

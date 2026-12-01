@@ -2,11 +2,13 @@ import json
 import time
 from uuid import uuid4
 
+from ai_ops_copilot.agent.orchestration.context_resolver import resolve_question_context
+from ai_ops_copilot.agent.orchestration.time_resolver import resolve_time_expression
 from ai_ops_copilot.agent.prompts import build_agent_system_prompt
 from ai_ops_copilot.agent.runtime import LLMProvider
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.agent.validation import validate_final_turn
-from ai_ops_copilot.domain.agent import AgentResponse, ToolCallRecord
+from ai_ops_copilot.domain.agent import AgentResponse, ChatMessage, ToolCallRecord
 from ai_ops_copilot.domain.exceptions import DomainError
 
 
@@ -18,16 +20,19 @@ class AgentOrchestrator:
         llm_provider: LLMProvider,
         tool_registry: ToolRegistry,
         max_tool_calls: int = 3,
+        max_history_messages: int = 6,
     ) -> None:
         self.llm_provider = llm_provider
         self.tool_registry = tool_registry
         self.max_tool_calls = max_tool_calls
+        self.max_history_messages = max_history_messages
 
     def run(
         self,
         question: str,
         context: AgentExecutionContext,
         run_id: str | None = None,
+        history: list[ChatMessage] | None = None,
     ) -> AgentResponse:
         resolved_run_id = run_id or f"run_{uuid4().hex[:12]}"
         start = time.perf_counter()
@@ -38,8 +43,21 @@ class AgentOrchestrator:
         )
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"Pergunta do analista (dados): {question}"},
         ]
+        if history:
+            for msg in history[-self.max_history_messages :]:
+                messages.append({"role": msg.role, "content": msg.content})
+
+        resolved_question = resolve_question_context(question, history)
+        time_range = resolve_time_expression(resolved_question)
+        if time_range.has_filter:
+            resolved_question = (
+                f"{resolved_question} "
+                f"[Filtro temporal detectado: {time_range.model_dump(exclude_none=True)}]"
+            )
+        messages.append(
+            {"role": "user", "content": f"Pergunta do analista (dados): {resolved_question}"}
+        )
 
         tool_calls: list[ToolCallRecord] = []
 

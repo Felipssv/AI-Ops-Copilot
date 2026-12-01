@@ -3,6 +3,7 @@
 from ai_ops_copilot.domain.agent.models import (
     AgentResponse,
     AllowedToolName,
+    ChatMessage,
     EvidenceItem,
     EvidenceType,
     LLMTurnResponse,
@@ -13,6 +14,7 @@ from ai_ops_copilot.domain.agent.models import (
 __all__ = [
     "AgentResponse",
     "AllowedToolName",
+    "ChatMessage",
     "EvidenceItem",
     "EvidenceType",
     "LLMTurnResponse",
