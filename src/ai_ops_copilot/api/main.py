@@ -8,7 +8,7 @@ from fastapi import FastAPI, File, Request, UploadFile
 
 load_dotenv()
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ai_ops_copilot.agent.orchestration import AgentOrchestrator
 from ai_ops_copilot.agent.runtime import LLMProvider, OllamaAdapter
@@ -21,7 +21,7 @@ from ai_ops_copilot.data.analytics import (
 from ai_ops_copilot.data.generator import generate_synthetic_dataset
 from ai_ops_copilot.data.ingestion import compute_file_sha256, load_orders_csv
 from ai_ops_copilot.data.validation import validate_orders_dataframe
-from ai_ops_copilot.domain.agent import AgentResponse
+from ai_ops_copilot.domain.agent import AgentResponse, ChatMessage
 from ai_ops_copilot.domain.datasets import (
     AnalyticsMetric,
     DatasetGenerationResult,
@@ -65,6 +65,7 @@ class AgentChatRequest(BaseModel):
     dataset_id: str
     question: str
     model_id: str | None = None
+    history: list[ChatMessage] = Field(default_factory=list)
 
 
 class BenchmarkRequest(BaseModel):
@@ -307,7 +308,7 @@ def create_app(
             llm_provider=app.state.llm_provider,
             tool_registry=app.state.tool_registry,
         )
-        response = orchestrator.run(req.question, ctx)
+        response = orchestrator.run(req.question, ctx, history=req.history)
         db.save_agent_run(response)
         return response
 

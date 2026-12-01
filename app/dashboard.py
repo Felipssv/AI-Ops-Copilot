@@ -235,30 +235,62 @@ with tab_agent:
     if not selected_dataset:
         st.info("Selecione um dataset validado para conversar com o Copiloto.")
     else:
-        question = st.text_input(
-            "Pergunta para o AI Ops Copilot",
-            placeholder="Ex.: Qual região tem a maior taxa de atraso?",
-        )
-        if st.button("Enviar Pergunta", type="primary") and question.strip():
+        chat_key = f"chat_history_{selected_dataset}"
+        if chat_key not in st.session_state:
+            st.session_state[chat_key] = []
+
+        col_title, col_clear = st.columns([4, 1])
+        col_title.caption("Conversa com janela deslizante (últimas 6 mensagens mantidas no contexto local).")
+        if col_clear.button("Limpar Conversa"):
+            st.session_state[chat_key] = []
+            st.rerun()
+
+        for msg in st.session_state[chat_key]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+                if msg["role"] == "assistant":
+                    if msg.get("evidence"):
+                        st.markdown("**Evidências:**")
+                        for ev in msg["evidence"]:
+                            ref = f" *(ref: `{ev['result_reference']}`)*" if ev.get("result_reference") else ""
+                            st.markdown(f"- **[{ev['type']}]** {ev['statement']}{ref}")
+                    if msg.get("limitations"):
+                        st.markdown("**Limitações:**")
+                        for lim in msg["limitations"]:
+                            st.markdown(f"- {lim}")
+                    if msg.get("tool_calls"):
+                        with st.expander("Auditoria de Ferramentas (Tool Calls)"):
+                            st.json(msg["tool_calls"])
+
+        prompt = st.chat_input("Pergunte algo sobre os pedidos (ex.: Qual região tem maior taxa de atraso?)")
+        if prompt and prompt.strip():
+            history_payload = [
+                {"role": m["role"], "content": m["content"]}
+                for m in st.session_state[chat_key][-6:]
+            ]
+            st.session_state[chat_key].append({"role": "user", "content": prompt})
+
             resp = _request(
                 "POST",
                 api_url,
                 "/agent/chat",
-                json={"dataset_id": selected_dataset, "question": question},
+                json={
+                    "dataset_id": selected_dataset,
+                    "question": prompt,
+                    "history": history_payload,
+                },
             )
             if isinstance(resp, dict):
-                st.markdown(f"### Resposta\n{resp['answer']}")
-                if resp.get("evidence"):
-                    st.markdown("**Evidências:**")
-                    for ev in resp["evidence"]:
-                        ref = f" *(ref: `{ev['result_reference']}`)*" if ev.get("result_reference") else ""
-                        st.markdown(f"- **[{ev['type']}]** {ev['statement']}{ref}")
-                if resp.get("limitations"):
-                    st.markdown("**Limitações:**")
-                    for lim in resp["limitations"]:
-                        st.markdown(f"- {lim}")
-                with st.expander("Auditoria de Ferramentas (Tool Calls)"):
-                    st.json(resp.get("tool_calls", []))
+                st.session_state[chat_key].append(
+                    {
+                        "role": "assistant",
+                        "content": resp["answer"],
+                        "evidence": resp.get("evidence", []),
+                        "limitations": resp.get("limitations", []),
+                        "tool_calls": resp.get("tool_calls", []),
+                    }
+                )
+            st.rerun()
 
 with tab_bench:
     if not selected_dataset:
