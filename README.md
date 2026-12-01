@@ -50,9 +50,9 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
 ## Roadmap de Desenvolvimento
 
 - [x] **Fase 0 — Definição:** Especificação de requisitos, arquitetura, contratos e dicionário de dados (`B03`).
-- [ ] **Fase 1 — Dados:** Scaffolding do projeto (`B01`, `B02`), gerador sintético (`B04`), validação de qualidade (`B05`) e métricas determinísticas (`B06`).
-- [ ] **Fase 2 — Machine Learning:** Baseline (`B07`), modelo candidato (`B08`), avaliação/artefatos versionados (`B09`) e serviço de inferência (`B10`).
-- [ ] **Fase 3 — Agente e LLM Local:** Adaptador local (`B11`), ferramentas determinísticas (`B12`), orquestração (`B13`) e validação de evidências (`B14`).
-- [ ] **Fase 4 — Qualidade e Persistência:** Benchmark de 30 perguntas (`B15`) e repositórios PostgreSQL (`B16`).
-- [ ] **Fase 5 — Produto e Entrega:** Endpoints FastAPI (`B17`), interface Streamlit (`B18`), testes E2E (`B19`) e relatórios finais (`B20`).
+- [x] **Fase 1 — Dados:** Scaffolding do projeto (`B01`, `B02`), gerador sintético (`B04`), validação de qualidade (`B05`) e métricas determinísticas (`B06`).
+- [x] **Fase 2 — Machine Learning:** Baseline (`B07`), modelo candidato (`B08`), avaliação/artefatos versionados (`B09`) e serviço de inferência (`B10`).
+- [x] **Fase 3 — Agente e LLM Local:** Adaptador local (`B11`), ferramentas determinísticas (`B12`), orquestração (`B13`) e validação de evidências (`B14`).
+- [x] **Fase 4 — Qualidade e Persistência:** Benchmark de 30 perguntas (`B15`) e repositórios PostgreSQL (`B16`).
+- [x] **Fase 5 — Produto e Entrega:** Endpoints FastAPI (`B17`), interface Streamlit (`B18`), testes E2E (`B19`) e relatórios finais (`B20`).
 

@@ -3,7 +3,10 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Request, UploadFile
+
+load_dotenv()
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
