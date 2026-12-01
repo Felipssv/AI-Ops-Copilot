@@ -11,7 +11,6 @@ DEFAULT_API_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000/api/v1")
 
 st.set_page_config(
     page_title="AI Ops Copilot",
-    page_icon="🚚",
     layout="wide",
 )
 

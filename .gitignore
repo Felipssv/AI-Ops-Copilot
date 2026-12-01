@@ -89,3 +89,7 @@ experiments/*.json
 Thumbs.db
 .vscode/
 .idea/
+
+# AI Agents 
+.agents/
+.claude/
