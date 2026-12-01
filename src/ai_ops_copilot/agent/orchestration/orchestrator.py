@@ -1,0 +1,119 @@
+import json
+import time
+from uuid import uuid4
+
+from ai_ops_copilot.agent.prompts import build_agent_system_prompt
+from ai_ops_copilot.agent.runtime import LLMProvider
+from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
+from ai_ops_copilot.agent.validation import validate_final_turn
+from ai_ops_copilot.domain.agent import AgentResponse, ToolCallRecord
+from ai_ops_copilot.domain.exceptions import DomainError
+
+
+class AgentOrchestrator:
+    """Coordena o ciclo pergunta -> ferramentas determinísticas -> validação -> resposta."""
+
+    def __init__(
+        self,
+        llm_provider: LLMProvider,
+        tool_registry: ToolRegistry,
+        max_tool_calls: int = 3,
+    ) -> None:
+        self.llm_provider = llm_provider
+        self.tool_registry = tool_registry
+        self.max_tool_calls = max_tool_calls
+
+    def run(
+        self,
+        question: str,
+        context: AgentExecutionContext,
+        run_id: str | None = None,
+    ) -> AgentResponse:
+        resolved_run_id = run_id or f"run_{uuid4().hex[:12]}"
+        start = time.perf_counter()
+
+        system_prompt = build_agent_system_prompt(
+            tools_spec=self.tool_registry.describe_tools(),
+            dataset_id=context.dataset_id,
+        )
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Pergunta do analista (dados): {question}"},
+        ]
+
+        tool_calls: list[ToolCallRecord] = []
+
+        for _ in range(self.max_tool_calls + 1):
+            turn = self.llm_provider.generate_turn(messages)
+
+            if turn.action == "call_tool":
+                if turn.tool_call is None:
+                    raise DomainError(
+                        code="INVALID_AGENT_RESPONSE",
+                        message="O modelo solicitou 'call_tool' sem preencher 'tool_call'.",
+                    )
+
+                if len(tool_calls) >= self.max_tool_calls:
+                    duration_ms = int((time.perf_counter() - start) * 1000)
+                    return AgentResponse(
+                        run_id=resolved_run_id,
+                        question=question,
+                        dataset_id=context.dataset_id,
+                        status="failed",
+                        answer="Execução interrompida: limite máximo de chamadas de ferramentas atingido.",
+                        limitations=["O agente atingiu o limite de 3 chamadas de ferramentas."],
+                        tool_calls=tool_calls,
+                        model_name=self.llm_provider.model_name,
+                        total_duration_ms=duration_ms,
+                    )
+
+                call_id = f"call_{len(tool_calls) + 1}"
+                record = self.tool_registry.execute(
+                    request=turn.tool_call,
+                    context=context,
+                    call_id=call_id,
+                )
+                tool_calls.append(record)
+
+                messages.append(
+                    {"role": "assistant", "content": turn.model_dump_json()}
+                )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Resultado determinístico da ferramenta '{record.tool_name}' "
+                            f"(call_id='{record.call_id}'):\n"
+                            f"{json.dumps(record.result, ensure_ascii=False)}"
+                        ),
+                    }
+                )
+                continue
+
+            validate_final_turn(turn, tool_calls)
+            duration_ms = int((time.perf_counter() - start) * 1000)
+            return AgentResponse(
+                run_id=resolved_run_id,
+                question=question,
+                dataset_id=context.dataset_id,
+                status="completed",
+                answer=turn.answer or "",
+                evidence=turn.evidence,
+                limitations=turn.limitations,
+                tool_calls=tool_calls,
+                model_name=self.llm_provider.model_name,
+                total_duration_ms=duration_ms,
+            )
+
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        return AgentResponse(
+            run_id=resolved_run_id,
+            question=question,
+            dataset_id=context.dataset_id,
+            status="failed",
+            answer="Execução encerrada sem resposta final válida.",
+            limitations=["Número máximo de iterações excedido."],
+            tool_calls=tool_calls,
+            model_name=self.llm_provider.model_name,
+            total_duration_ms=duration_ms,
+        )
