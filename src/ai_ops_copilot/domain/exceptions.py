@@ -42,3 +42,8 @@ class DatasetNotValidatedError(DomainError):
 class InvalidFeaturesError(DomainError):
     def __init__(self, message: str, details: dict[str, Any] | None = None):
         super().__init__(code="INVALID_FEATURES", message=message, details=details)
+
+
+class LLMUnavailableError(DomainError):
+    def __init__(self, message: str, details: dict[str, Any] | None = None):
+        super().__init__(code="LLM_UNAVAILABLE", message=message, details=details)
