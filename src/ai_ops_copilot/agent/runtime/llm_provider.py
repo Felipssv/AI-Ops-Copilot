@@ -54,6 +54,7 @@ class OllamaAdapter:
             "messages": messages,
             "stream": False,
             "format": "json",
+            "options": {"temperature": 0.0},
         }
         req = urllib.request.Request(
             url=f"{self.base_url}/api/chat",
