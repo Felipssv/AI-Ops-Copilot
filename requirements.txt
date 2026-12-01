@@ -4,3 +4,8 @@ numpy
 pytest
 scikit-learn
 psycopg[binary]
+fastapi
+uvicorn[standard]
+python-multipart
+httpx
+streamlit
