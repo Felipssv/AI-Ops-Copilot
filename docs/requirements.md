@@ -33,7 +33,7 @@ O **AI Ops Copilot** resolve esse problema permitindo que um **Analista de Opera
 | Consultas analíticas parametrizadas e validadas via Pydantic | Execução de SQL arbitrário ou `eval`/`exec` gerado pelo LLM |
 | Benchmark reproduzível de ML e do Agente (30 perguntas) | *Fine-tuning* de modelos de linguagem (LLMs) |
 | Backend em FastAPI e interface em Streamlit | Frontend SPA complexo em React |
-| Persistência local híbrida (SQLite + sistema de arquivos) | Bancos distribuídos ou *vector stores* dedicados no MVP |
+| Persistência local híbrida (PostgreSQL + sistema de arquivos) | Bancos distribuídos ou *vector stores* dedicados no MVP |
 | Logs técnicos estruturados e rastreabilidade local | Plataformas externas pagas de observabilidade |
 
 ---
@@ -202,7 +202,7 @@ A tabela abaixo conecta cada Requisito Funcional (RF) aos módulos arquiteturais
 | **B13** | Fase 3 | Implementar orquestração do agente | Loop controlado de *tool calling* (máx. 3 chamadas) e montagem de contexto | B11, B12 |
 | **B14** | Fase 3 | Implementar validação das respostas do agente | Validação Pydantic de saída e verificação de vínculo com `result_reference` | B13 |
 | **B15** | Fase 4 | Implementar benchmark científico do agente | Dataset de 30 perguntas, avaliador automático contra gabarito e relatório | B06, B10, B14 |
-| **B16** | Fase 4 | Implementar camada de persistência SQLite | Repositórios para `Dataset`, `ExperimentRun`, `ModelArtifact`, `AgentRun`, `ToolCall`, `EvaluationRun` | B02 |
+| **B16** | Fase 4 | Implementar camada de persistência PostgreSQL | Repositórios para `Dataset`, `ExperimentRun`, `ModelArtifact`, `AgentRun`, `ToolCall`, `EvaluationRun` | B02 |
 | **B17** | Fase 5 | Criar endpoints REST FastAPI | Rotas `/api/v1/*`, injeção de dependências e handler global de erros | B06, B10, B14, B15, B16 |
 | **B18** | Fase 5 | Criar interface Streamlit | `app/dashboard.py` cobrindo todos os fluxos de usuário via API | B17 |
 | **B19** | Fase 5 | Implementar suíte de testes de integração e E2E | Testes automatizados cobrindo o fluxo ponta a ponta do MVP | B17, B18 |

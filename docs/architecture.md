@@ -3,7 +3,7 @@
 > **Status:** Fase 0 — Arquitetura Consolidada do MVP  
 > **Versão:** 1.0.0  
 > **Estilo Arquitetural:** Monólito Modular em Python  
-> **Stack Principal:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · SQLite · Ollama · pytest
+> **Stack Principal:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · PostgreSQL · Ollama · pytest
 
 ---
 
@@ -15,7 +15,7 @@ O **AI Ops Copilot** adota uma arquitetura de **Monólito Modular em Python**, e
 1. **IA como Componente Controlado:** O LLM local atua exclusivamente como interpretador de intenção, seletor de ferramentas permitidas e sintetizador de respostas fundamentadas. Cálculos, agregações e predições são executados deterministicamente pelo backend.
 2. **Fronteiras Explícitas e Desacopladas:** Um único repositório e processo de backend, porém internamente particionado em camadas com contratos tipados via **Pydantic**, evitando acoplamento entre interface visual, regras de negócio, modelos de ML e provedor de LLM.
 3. **Treinamento Separado da Inferência:** O treinamento de modelos (`ml.training`) é um caso de uso assíncrono/experimental que produz artefatos imutáveis (`ModelArtifact`). A inferência (`ml.inference`) apenas carrega artefatos aprovados e executa predições rápidas.
-4. **Execução 100% Local e Privada:** Toda a pilha (API, banco SQLite, armazenamento de CSVs/modelos e runtime de LLM via Ollama) executa em `localhost`, sem envio de dados ou prompts a APIs externas.
+4. **Execução 100% Local e Privada:** Toda a pilha (API, banco PostgreSQL, armazenamento de CSVs/modelos e runtime de LLM via Ollama) executa em `localhost`, sem envio de dados ou prompts a APIs externas.
 5. **Reprodutibilidade Científica:** Sementes aleatórias (`random_seed`), hashes SHA-256 de datasets, configurações de treino e versões de modelos são persistidos para permitir auditoria e repetição exata de experimentos.
 
 ---
@@ -51,7 +51,7 @@ flowchart TD
     end
 
     subgraph INFRA["Camada de Persistência e Infraestrutura Local"]
-        SQLITE[("SQLite Database<br/>Metadados, Runs, ToolCalls")]
+        PG[("PostgreSQL Database<br/>Metadados, Runs, ToolCalls")]
         FS[("Sistema de Arquivos Local<br/>data/ · artifacts/ · reports/")]
         OLLAMA[["Runtime Local de LLM<br/>Ollama (localhost:11434)"]]
     end
@@ -63,7 +63,7 @@ flowchart TD
     UC_ML --> DOM & ML
     UC_AG --> DOM & AGENT & EVAL
     DATA & ML & AGENT & EVAL --> OBS
-    UC_DS & UC_AN & UC_ML & UC_AG --> SQLITE & FS
+    UC_DS & UC_AN & UC_ML & UC_AG --> PG & FS
     AGENT -->|"HTTP Local (Adapter)"| OLLAMA
 ```
 
@@ -78,7 +78,7 @@ sequenceDiagram
     participant LLM as LocalLLMProvider (Ollama)
     participant Val as Tool & Output Validator
     participant Tool as Deterministic Tool (Data/ML)
-    participant DB as SQLite Repository
+    participant DB as PostgreSQL Repository
 
     User->>API: POST /api/v1/agent/chat {dataset_id, question}
     API->>Orch: execute_question(dataset_id, question)
@@ -230,10 +230,10 @@ ai-ops-copilot/
 | `ml` | Pré-processar atributos permitidos, treinar baseline/candidatos, avaliar métricas e executar inferência. | Acessar diretamente rotas HTTP ou retreinar modelos durante chamadas de predição. |
 | `agent` | Gerenciar o adaptador do LLM local, expor ferramentas permitidas, orquestrar chamadas e validar evidências. | Calcular métricas por conta própria ou executar código/SQL arbitrário. |
 | `evaluation` | Executar benchmarks reproduzíveis de ML e do agente (30 perguntas) e consolidar relatórios. | Alterar gabaritos de referência para favorecer o modelo avaliado. |
-| `persistence` | Gerenciar conexão SQLite, repositórios transacionais e leitura/escrita controlada em disco. | Conter regras de negócio de classificação ou validação estatística. |
+| `persistence` | Gerenciar conexão PostgreSQL, repositórios transacionais e leitura/escrita controlada em disco. | Conter regras de negócio de classificação ou validação estatística. |
 | `api` | Expor contratos HTTP REST (`/api/v1`), validar payloads e mapear exceções de domínio para códigos HTTP. | Concentrar regras de negócio ou cálculos nos *controllers* das rotas. |
 | `observability` | Prover logs estruturados e medição padronizada de tempo de execução (`duration_ms`). | Registrar dados sensíveis, segredos ou dumps integrais desnecessários. |
-| `app` | Apresentar fluxos interativos em Streamlit consumindo a API. | Acessar o banco SQLite diretamente ou reimplementar cálculos do backend. |
+| `app` | Apresentar fluxos interativos em Streamlit consumindo a API. | Acessar o banco PostgreSQL diretamente ou reimplementar cálculos do backend. |
 
 ---
 
@@ -482,9 +482,9 @@ Qualquer falha de validação, regra de negócio ou infraestrutura retorna um en
 
 ## 6. Modelo de Persistência Híbrido
 
-A persistência combina **SQLite** (para metadados transacionais e rastreabilidade) e **Arquivos Locais** (para datasets CSV, modelos serializados e relatórios).
+A persistência combina **PostgreSQL** (para metadados transacionais e rastreabilidade) e **Arquivos Locais** (para datasets CSV, modelos serializados e relatórios).
 
-### 6.1. Diagrama Entidade-Relacionamento (SQLite)
+### 6.1. Diagrama Entidade-Relacionamento (PostgreSQL)
 
 ```mermaid
 erDiagram
@@ -580,7 +580,7 @@ erDiagram
 | **ADR-01** | Estilo Arquitetural | Monólito Modular em Python | Elimina a sobrecarga operacional de múltiplos serviços distribuídos, mantendo separação rigorosa de pacotes e contratos internos claros. |
 | **ADR-02** | Framework de API e Validação | FastAPI + Pydantic | Geração automática de documentação OpenAPI, validação declarativa forte de entradas/saídas e excelente suporte a testes de contrato. |
 | **ADR-03** | Interface de Usuário | Streamlit | Permite construir rapidamente uma interface analítica funcional para demonstração ponta a ponta, mantendo o foco de engenharia no backend, ML e agente. |
-| **ADR-04** | Banco de Dados de Metadados | SQLite | Zero configuração de servidor externo, totalmente portátil em Windows/Linux e ideal para armazenar metadados, histórico de experimentos e auditoria de execuções locais. |
+| **ADR-04** | Banco de Dados de Metadados | PostgreSQL | Banco relacional robusto, com suporte nativo a `JSONB`, integridade transacional ACID e excelente aderência a ambientes locais e de produção via `psycopg`. |
 | **ADR-05** | Processamento e ML | pandas, NumPy e scikit-learn | Ferramentas padrão da indústria para dados tabulares e pipelines supervisionados reproduzíveis (`Pipeline`, `ColumnTransformer`), sem complexidade desnecessária de *deep learning*. |
 | **ADR-06** | Runtime de LLM Local | Adaptador Local (inicialmente Ollama) | Garante execução gratuita e 100% privada (`localhost`), permitindo testar diferentes modelos quantizados (3B–4B) através de uma abstração `LLMProvider`. |
 | **ADR-07** | Estratégia de Avaliação do Agente | Benchmark Determinístico Próprio (30 perguntas) | Em vez de usar um LLM para julgar outro LLM sem controle, compara-se a resposta do agente diretamente contra gabaritos calculados pelas funções determinísticas do sistema. |

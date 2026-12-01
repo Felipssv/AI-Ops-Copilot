@@ -28,7 +28,7 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
 - [**Arquitetura de Software e Contratos Técnicos (`docs/architecture.md`)**](docs/architecture.md)  
   Monólito modular em Python, diagramas de camadas/sequência/ML/ER, estrutura de diretórios, arquitetura do LLM local, contratos REST (`/api/v1`), catálogo de ferramentas do agente e Registro de Decisões Arquiteturais (`ADR-01` a `ADR-07`).
 - [**Dicionário de Dados e Regras de Geração (`docs/data_dictionary.md`)**](docs/data_dictionary.md)  
-  Definição formal de atraso ($T_{\text{real}} > T_{\text{prometido}} + 5$), esquema completo do dataset, atributos derivados, prevenção de *data leakage*, regras de validação, especificação do gerador sintético e esquema físico SQLite.
+  Definição formal de atraso ($T_{\text{real}} > T_{\text{prometido}} + 5$), esquema completo do dataset, atributos derivados, prevenção de *data leakage*, regras de validação, especificação do gerador sintético e esquema físico PostgreSQL.
 
 ---
 
@@ -41,7 +41,7 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
 | **API Backend** | FastAPI + Pydantic |
 | **Interface Analítica** | Streamlit (`app/dashboard.py`) |
 | **Processamento e ML** | pandas, NumPy, scikit-learn |
-| **Persistência Local** | SQLite (metadados/execuções) + Arquivos Locais (CSVs/artefatos) |
+| **Persistência Local** | PostgreSQL (metadados/execuções) + Arquivos Locais (CSVs/artefatos) |
 | **Runtime de LLM Local** | Ollama (`localhost`, sem envio de dados a provedores externos) |
 | **Testes Automatizados** | pytest (unitários, integração e E2E) |
 
@@ -53,6 +53,6 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
 - [ ] **Fase 1 — Dados:** Scaffolding do projeto (`B01`, `B02`), gerador sintético (`B04`), validação de qualidade (`B05`) e métricas determinísticas (`B06`).
 - [ ] **Fase 2 — Machine Learning:** Baseline (`B07`), modelo candidato (`B08`), avaliação/artefatos versionados (`B09`) e serviço de inferência (`B10`).
 - [ ] **Fase 3 — Agente e LLM Local:** Adaptador local (`B11`), ferramentas determinísticas (`B12`), orquestração (`B13`) e validação de evidências (`B14`).
-- [ ] **Fase 4 — Qualidade e Persistência:** Benchmark de 30 perguntas (`B15`) e repositórios SQLite (`B16`).
+- [ ] **Fase 4 — Qualidade e Persistência:** Benchmark de 30 perguntas (`B15`) e repositórios PostgreSQL (`B16`).
 - [ ] **Fase 5 — Produto e Entrega:** Endpoints FastAPI (`B17`), interface Streamlit (`B18`), testes E2E (`B19`) e relatórios finais (`B20`).
 

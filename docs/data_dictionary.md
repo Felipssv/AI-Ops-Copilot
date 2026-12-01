@@ -163,12 +163,12 @@ Para que o classificador de ML e as ferramentas analíticas do agente encontrem 
 
 ---
 
-## 7. Dicionário das Entidades de Metadados (SQLite)
+## 7. Dicionário das Entidades de Metadados (PostgreSQL)
 
-Além do CSV de pedidos, o banco SQLite local armazena seis tabelas de metadados e rastreabilidade:
+Além do CSV de pedidos, o banco PostgreSQL local armazena seis tabelas de metadados e rastreabilidade:
 
 ### 7.1. Tabela `datasets` (`Dataset`)
-| Campo | Tipo SQLite | Descrição |
+| Campo | Tipo PostgreSQL | Descrição |
 |---|---|---|
 | `id` | `TEXT PRIMARY KEY` | Identificador único do dataset (ex.: `"ds_001"`). |
 | `name` | `TEXT NOT NULL` | Nome amigável ou nome do arquivo de origem. |
@@ -181,7 +181,7 @@ Além do CSV de pedidos, o banco SQLite local armazena seis tabelas de metadados
 | `created_at` | `TEXT NOT NULL` | Timestamp ISO-8601 UTC de criação. |
 
 ### 7.2. Tabela `experiment_runs` (`ExperimentRun`)
-| Campo | Tipo SQLite | Descrição |
+| Campo | Tipo PostgreSQL | Descrição |
 |---|---|---|
 | `id` | `TEXT PRIMARY KEY` | Identificador único do experimento (ex.: `"exp_001"`). |
 | `dataset_id` | `TEXT NOT NULL` | FK referenciando `datasets(id)`. |
@@ -194,7 +194,7 @@ Além do CSV de pedidos, o banco SQLite local armazena seis tabelas de metadados
 | `created_at` | `TEXT NOT NULL` | Timestamp ISO-8601 UTC. |
 
 ### 7.3. Tabela `model_artifacts` (`ModelArtifact`)
-| Campo | Tipo SQLite | Descrição |
+| Campo | Tipo PostgreSQL | Descrição |
 |---|---|---|
 | `id` | `TEXT PRIMARY KEY` | Identificador lógico do artefato (ex.: `"delay_classifier_v1"`). |
 | `experiment_id` | `TEXT NOT NULL` | FK referenciando `experiment_runs(id)`. |
@@ -206,7 +206,7 @@ Além do CSV de pedidos, o banco SQLite local armazena seis tabelas de metadados
 | `created_at` | `TEXT NOT NULL` | Timestamp ISO-8601 UTC. |
 
 ### 7.4. Tabela `agent_runs` (`AgentRun`)
-| Campo | Tipo SQLite | Descrição |
+| Campo | Tipo PostgreSQL | Descrição |
 |---|---|---|
 | `id` | `TEXT PRIMARY KEY` | Identificador único da execução do agente (ex.: `"run_001"`). |
 | `dataset_id` | `TEXT NOT NULL` | FK referenciando `datasets(id)`. |
@@ -218,7 +218,7 @@ Além do CSV de pedidos, o banco SQLite local armazena seis tabelas de metadados
 | `created_at` | `TEXT NOT NULL` | Timestamp ISO-8601 UTC. |
 
 ### 7.5. Tabela `tool_calls` (`ToolCall`)
-| Campo | Tipo SQLite | Descrição |
+| Campo | Tipo PostgreSQL | Descrição |
 |---|---|---|
 | `id` | `TEXT PRIMARY KEY` | Identificador único da chamada / referência de evidência (ex.: `"evidence_001"`). |
 | `agent_run_id` | `TEXT NOT NULL` | FK referenciando `agent_runs(id)`. |
@@ -229,7 +229,7 @@ Além do CSV de pedidos, o banco SQLite local armazena seis tabelas de metadados
 | `duration_ms` | `INTEGER` | Latência de execução da ferramenta em milissegundos. |
 
 ### 7.6. Tabela `evaluation_runs` (`EvaluationRun`)
-| Campo | Tipo SQLite | Descrição |
+| Campo | Tipo PostgreSQL | Descrição |
 |---|---|---|
 | `id` | `TEXT PRIMARY KEY` | Identificador único da rodada de avaliação (ex.: `"eval_001"`). |
 | `evaluation_type` | `TEXT NOT NULL` | Tipo: `"ml_benchmark"` ou `"agent_benchmark"`. |
