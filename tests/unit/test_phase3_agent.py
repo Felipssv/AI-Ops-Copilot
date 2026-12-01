@@ -1,11 +1,18 @@
+from datetime import datetime
+
 import pytest
 
-from ai_ops_copilot.agent.orchestration import AgentOrchestrator
+from ai_ops_copilot.agent.orchestration import (
+    AgentOrchestrator,
+    resolve_question_context,
+    resolve_time_expression,
+)
 from ai_ops_copilot.agent.runtime import MockLLMProvider
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.data.generator import generate_synthetic_orders_df
 from ai_ops_copilot.domain.agent import (
     AllowedToolName,
+    ChatMessage,
     EvidenceItem,
     EvidenceType,
     LLMTurnResponse,
@@ -158,3 +165,90 @@ def test_agent_enforces_max_tool_calls_limit() -> None:
 
     assert response.status == "failed"
     assert len(response.tool_calls) == 3
+
+
+def test_agent_preserves_bounded_sliding_window_history() -> None:
+    ctx = _build_context()
+    mock_llm = MockLLMProvider(
+        responses=[
+            LLMTurnResponse(
+                action="final_answer",
+                answer="A região sul tem a menor taxa de atraso.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.INTERPRETATION,
+                        statement="Continuação baseada no contexto anterior.",
+                    )
+                ],
+            )
+        ]
+    )
+    orchestrator = AgentOrchestrator(
+        llm_provider=mock_llm,
+        tool_registry=ToolRegistry(),
+        max_history_messages=2,
+    )
+    history = [
+        ChatMessage(role="user", content="Pergunta antiga 1"),
+        ChatMessage(role="assistant", content="Resposta antiga 1"),
+        ChatMessage(role="user", content="Qual região tem maior taxa de atraso?"),
+        ChatMessage(role="assistant", content="A região central tem a maior taxa."),
+    ]
+    response = orchestrator.run("e a menor?", ctx, history=history)
+
+    assert response.status == "completed"
+    sent_messages = mock_llm.received_messages[0]
+    # 1 system + 2 últimas do histórico + 1 pergunta atual = 4 mensagens
+    assert len(sent_messages) == 4
+    assert sent_messages[1]["content"] == "Qual região tem maior taxa de atraso?"
+    assert sent_messages[2]["content"] == "A região central tem a maior taxa."
+    assert "e a menor?" in sent_messages[3]["content"]
+    assert "Continuação da pergunta anterior" in sent_messages[3]["content"]
+
+
+def test_context_resolver_rewrites_short_follow_ups() -> None:
+    history = [
+        ChatMessage(role="user", content="Qual região tem menor taxa de atraso?"),
+        ChatMessage(role="assistant", content="A região south tem 0.4699."),
+    ]
+    resolved = resolve_question_context("e a maior?", history)
+    assert "e a maior?" in resolved
+    assert "Qual região tem menor taxa de atraso?" in resolved
+
+    full_q = "Qual categoria tem o maior ticket médio no dataset inteiro?"
+    assert resolve_question_context(full_q, history) == full_q
+
+
+def test_time_resolver_and_tool_time_filtering() -> None:
+    ref = datetime(2026, 1, 20, 14, 0, 0)  # Terça-feira
+
+    ontem = resolve_time_expression("Como foi ontem?", reference_dt=ref)
+    assert ontem.start_date == "2026-01-19" and ontem.end_date == "2026-01-19"
+
+    anteontem = resolve_time_expression("E anteontem?", reference_dt=ref)
+    assert anteontem.start_date == "2026-01-18" and anteontem.end_date == "2026-01-18"
+
+    sem = resolve_time_expression("Qual região atrasou mais na semana passada?", reference_dt=ref)
+    assert sem.start_date == "2026-01-12" and sem.end_date == "2026-01-18"
+
+    mes = resolve_time_expression("Compare no último mês", reference_dt=ref)
+    assert mes.start_date == "2025-12-01" and mes.end_date == "2025-12-31"
+
+    ano = resolve_time_expression("E no ano passado?", reference_dt=ref)
+    assert ano.start_date == "2025-01-01" and ano.end_date == "2025-12-31"
+
+    explicit = resolve_time_expression("Pedidos de 01/01/2026 a 10/01/2026 das 18h às 22h", reference_dt=ref)
+    assert explicit.start_date == "2026-01-01" and explicit.end_date == "2026-01-10"
+    assert explicit.start_hour == 18 and explicit.end_hour == 22
+
+    ctx = _build_context()
+    reg = ToolRegistry()
+    rec = reg.execute(
+        ToolCallRequest(
+            tool_name="get_overview",
+            arguments={"start_date": "2026-01-01", "end_date": "2026-01-10", "start_hour": 18, "end_hour": 22},
+        ),
+        ctx,
+        call_id="call_t1",
+    )
+    assert 0 < rec.result["total_orders"] < 300
