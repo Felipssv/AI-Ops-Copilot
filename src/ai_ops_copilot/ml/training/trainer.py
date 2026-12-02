@@ -83,8 +83,13 @@ def run_training_experiment(df: pd.DataFrame, dataset_id: str, random_seed: int 
 
         trained_pipelines[name] = pipe
 
-    best_eval = max(candidate_evaluations, key=lambda item: (item.validation_metrics.f1_score, 
-                                                             item.validation_metrics.pr_auc))
+    best_eval = max(
+        candidate_evaluations,
+        key=lambda item: (
+            item.validation_metrics.pr_auc,
+            item.validation_metrics.f1_score,
+        ),
+    )
 
     report = ExperimentReport(
         experiment_id=resolved_id, 
