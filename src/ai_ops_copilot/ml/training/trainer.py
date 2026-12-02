@@ -1,12 +1,13 @@
 from dataclasses import dataclass
 from uuid import uuid4
 
+from catboost import CatBoostClassifier
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
-
 from sklearn.linear_model import LogisticRegression
-
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
+from xgboost import XGBClassifier
 
 from ai_ops_copilot.domain.ml.models import ClassificationMetrics
 from ai_ops_copilot.domain.orders import ALLOWED_ML_FEATURES
@@ -49,8 +50,25 @@ def run_training_experiment(df: pd.DataFrame, dataset_id: str, random_seed: int 
 
     candidates = {
         "logistic_regression": LogisticRegression(max_iter=500, random_state=random_seed),
-        "random_forest": RandomForestClassifier(n_estimators=80, max_depth=10,random_state=random_seed,n_jobs=1),
-        "gradient_boosting": HistGradientBoostingClassifier(max_iter=80,max_depth=6,random_state=random_seed)
+        "random_forest": RandomForestClassifier(n_estimators=80, max_depth=10, random_state=random_seed, n_jobs=-1),
+        "gradient_boosting": HistGradientBoostingClassifier(max_iter=80, max_depth=6, random_state=random_seed),
+        "knn": KNeighborsClassifier(n_neighbors=11, weights="distance", n_jobs=-1),
+        "xgboost": XGBClassifier(
+            n_estimators=100,
+            max_depth=6,
+            learning_rate=0.1,
+            random_state=random_seed,
+            eval_metric="logloss",
+            n_jobs=-1,
+        ),
+        "catboost": CatBoostClassifier(
+            iterations=120,
+            depth=6,
+            learning_rate=0.1,
+            random_seed=random_seed,
+            verbose=0,
+            allow_writing_files=False,
+        ),
     }
 
     candidate_evaluations = []

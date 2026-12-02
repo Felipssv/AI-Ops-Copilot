@@ -3,6 +3,8 @@ pandas
 numpy
 pytest
 scikit-learn
+xgboost
+catboost
 psycopg[binary]
 fastapi
 uvicorn[standard]
