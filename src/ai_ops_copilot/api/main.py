@@ -45,6 +45,7 @@ from ai_ops_copilot.domain.exceptions import (
 from ai_ops_copilot.domain.ml import DelayPredictionResponse, ExperimentReport
 from ai_ops_copilot.domain.orders import OrderPredictionFeatures
 from ai_ops_copilot.evaluation.benchmarks import AgentBenchmarkRunner, BenchmarkReport
+from ai_ops_copilot.evaluation.datasets import BENCHMARK_QUESTIONS, BenchmarkCategory
 from ai_ops_copilot.ml.artifacts import load_model_pipeline, save_model_pipeline
 from ai_ops_copilot.ml.inference import predict_order_delay_risk
 from ai_ops_copilot.ml.training import run_training_experiment
@@ -70,6 +71,7 @@ class AgentChatRequest(BaseModel):
 
 class BenchmarkRequest(BaseModel):
     dataset_id: str
+    limit_per_category: int | None = None
 
 
 def _map_domain_error_status(exc: DomainError) -> int:
@@ -340,8 +342,16 @@ def create_app(
             llm_provider=app.state.llm_provider,
             tool_registry=app.state.tool_registry,
         )
+        selected_questions = BENCHMARK_QUESTIONS
+        if req.limit_per_category is not None and req.limit_per_category > 0:
+            limited = []
+            for cat in BenchmarkCategory:
+                cat_qs = [q for q in BENCHMARK_QUESTIONS if q.category == cat]
+                limited.extend(cat_qs[: req.limit_per_category])
+            selected_questions = tuple(limited)
+
         runner = AgentBenchmarkRunner(orchestrator)
-        report = runner.run(ctx)
+        report = runner.run(ctx, questions=selected_questions)
         db.save_benchmark_run(
             benchmark_id=report.benchmark_id,
             dataset_id=report.dataset_id,

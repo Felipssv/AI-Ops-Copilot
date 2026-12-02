@@ -20,11 +20,12 @@ def _request(
     method: str,
     base_url: str,
     path: str,
+    timeout: float = 120.0,
     **kwargs: Any,
 ) -> dict[str, Any] | list[Any] | None:
     url = f"{base_url.rstrip('/')}{path}"
     try:
-        with httpx.Client(timeout=120.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             resp = client.request(method, url, **kwargs)
         if resp.status_code >= 400:
             payload = resp.json()
@@ -419,17 +420,26 @@ with tab_bench:
     if not selected_dataset:
         st.info("Selecione um dataset validado para executar o benchmark.")
     else:
-        st.write("Executa as 30 perguntas oficiais nas 5 categorias usando o LLM configurado.")
-        if st.button("Executar Benchmark de 30 Perguntas"):
-            bench = _request(
-                "POST",
-                api_url,
-                "/benchmarks/agent",
-                json={"dataset_id": selected_dataset},
-            )
+        bench_mode = st.radio(
+            "Modo de Execução",
+            ["Teste Rápido (5 perguntas — 1 por categoria)", "Suíte Completa (30 perguntas)"],
+            horizontal=True,
+        )
+        limit = 1 if "Rápido" in bench_mode else None
+        if st.button("Executar Benchmark"):
+            with st.spinner("Executando benchmark no Ollama local (pode levar alguns minutos na suíte completa)..."):
+                bench = _request(
+                    "POST",
+                    api_url,
+                    "/benchmarks/agent",
+                    timeout=600.0,
+                    json={"dataset_id": selected_dataset, "limit_per_category": limit},
+                )
             if isinstance(bench, dict):
                 b1, b2, b3 = st.columns(3)
                 b1.metric("Aprovação Global", f"{bench['pass_rate'] * 100:.1f}%")
                 b2.metric("Latência Média", f"{bench['avg_duration_ms']:.1f} ms")
                 b3.metric("Latência P95", f"{bench['p95_duration_ms']:.1f} ms")
                 st.dataframe(pd.DataFrame.from_dict(bench["by_category"], orient="index"))
+                with st.expander("Detalhes por Pergunta (Ferramentas Usadas e Erros)"):
+                    st.dataframe(pd.DataFrame(bench["results"]), use_container_width=True)
