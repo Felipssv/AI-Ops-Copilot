@@ -47,11 +47,14 @@ def test_ca_ml_02_baseline_vs_candidates_experiment() -> None:
     res = run_training_experiment(df, dataset_id="ds_ml", random_seed=42)
 
     assert res.report.baseline_evaluation.model_name == "dummy_baseline"
-    assert len(res.report.candidate_evaluations) == 3
+    assert len(res.report.candidate_evaluations) == 6
     assert res.report.selected_model_name in {
         "logistic_regression",
         "random_forest",
         "gradient_boosting",
+        "knn",
+        "xgboost",
+        "catboost",
     }
 
     selected_eval = next(

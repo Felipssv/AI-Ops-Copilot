@@ -181,6 +181,9 @@ def test_full_api_end_to_end_flow(tmp_path: Path) -> None:
         "logistic_regression",
         "random_forest",
         "gradient_boosting",
+        "knn",
+        "xgboost",
+        "catboost",
     }
 
     # 6. Prever risco de atraso
