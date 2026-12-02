@@ -2,6 +2,7 @@ import os
 from typing import Any
 
 from dotenv import load_dotenv
+import altair as alt
 import httpx
 import pandas as pd
 import streamlit as st
@@ -163,36 +164,157 @@ with tab_ml:
     if not selected_dataset:
         st.info("Selecione e valide um dataset para treinar modelos de Machine Learning.")
     else:
-        st.subheader("Treinamento Comparativo (Baseline vs. Candidatos)")
-        ml_seed = st.number_input("Seed do Experimento", min_value=0, value=42, step=1, key="ml_seed")
-        if st.button("Treinar Modelos", type="primary"):
-            exp = _request(
-                "POST",
-                api_url,
-                "/ml/experiments",
-                json={"dataset_id": selected_dataset, "random_seed": int(ml_seed)},
-            )
-            if exp:
-                st.session_state["last_experiment"] = exp
+        st.subheader("Treinamento Comparativo (Baseline vs. 6 Algoritmos)")
+        c_seed1, c_seed2 = st.columns(2)
+        with c_seed1:
+            ml_seed = st.number_input("Seed do Experimento Único", min_value=0, value=42, step=1, key="ml_seed")
+            if st.button("Treinar Modelos (1 Seed)", type="primary"):
+                exp = _request(
+                    "POST",
+                    api_url,
+                    "/ml/experiments",
+                    json={"dataset_id": selected_dataset, "random_seed": int(ml_seed)},
+                )
+                if exp:
+                    st.session_state["last_experiment"] = exp
+
+        with c_seed2:
+            seeds_text = st.text_input("Seeds para Estudo de Estabilidade (separadas por vírgula)", value="42, 7, 123")
+            if st.button("Comparar Múltiplas Seeds"):
+                parsed_seeds = [int(s.strip()) for s in seeds_text.split(",") if s.strip().isdigit()]
+                multi_exps = []
+                for s in parsed_seeds:
+                    exp_s = _request(
+                        "POST",
+                        api_url,
+                        "/ml/experiments",
+                        json={"dataset_id": selected_dataset, "random_seed": s},
+                    )
+                    if exp_s:
+                        multi_exps.append(exp_s)
+                if multi_exps:
+                    st.session_state["seed_experiments"] = multi_exps
+                    st.session_state["last_experiment"] = multi_exps[-1]
 
         exp = st.session_state.get("last_experiment")
         if isinstance(exp, dict):
-            st.success(f"Modelo Vencedor: `{exp['selected_model_name']}`")
+            st.success(f"Modelo Vencedor (Seed {exp['random_seed']}): `{exp['selected_model_name']}`")
             rows = []
+            split_rows = []
             for ev in [exp["baseline_evaluation"], *exp["candidate_evaluations"]]:
+                tr = ev["train_metrics"]
+                va = ev["validation_metrics"]
                 tm = ev["test_metrics"]
                 rows.append(
                     {
                         "Modelo": ev["model_name"],
-                        "F1 (Val)": ev["validation_metrics"]["f1_score"],
+                        "F1 (Val)": va["f1_score"],
                         "Accuracy (Test)": tm["accuracy"],
                         "Precision (Test)": tm["precision"],
                         "Recall (Test)": tm["recall"],
                         "F1 (Test)": tm["f1_score"],
                         "PR-AUC (Test)": tm["pr_auc"],
+                        "ROC-AUC (Test)": tm["roc_auc"],
                     }
                 )
-            st.dataframe(pd.DataFrame(rows), use_container_width=True)
+                for split_name, m_val in (("Treino", tr["f1_score"]), ("Validação", va["f1_score"]), ("Teste", tm["f1_score"])):
+                    split_rows.append({"Modelo": ev["model_name"], "Partição": split_name, "F1-Score": m_val})
+
+            df_models = pd.DataFrame(rows)
+            st.dataframe(df_models, use_container_width=True)
+
+            g1, g2 = st.columns(2)
+            with g1:
+                st.markdown("**Desempenho no Teste (F1 vs PR-AUC vs Recall)**")
+                df_melt = df_models.melt(
+                    id_vars=["Modelo"],
+                    value_vars=["F1 (Test)", "PR-AUC (Test)", "Recall (Test)", "Precision (Test)"],
+                    var_name="Métrica",
+                    value_name="Valor",
+                )
+                chart_metrics = (
+                    alt.Chart(df_melt)
+                    .mark_bar()
+                    .encode(
+                        x=alt.X("Modelo:N", sort="-y"),
+                        y=alt.Y("Valor:Q", scale=alt.Scale(domain=[0, 1])),
+                        color="Métrica:N",
+                        xOffset="Métrica:N",
+                        tooltip=["Modelo", "Métrica", "Valor"],
+                    )
+                    .properties(height=320)
+                )
+                st.altair_chart(chart_metrics, use_container_width=True)
+
+            with g2:
+                st.markdown("**Diagnóstico de Overfitting (F1: Treino vs Validação vs Teste)**")
+                df_splits = pd.DataFrame(split_rows)
+                chart_splits = (
+                    alt.Chart(df_splits)
+                    .mark_bar()
+                    .encode(
+                        x=alt.X("Modelo:N"),
+                        y=alt.Y("F1-Score:Q", scale=alt.Scale(domain=[0, 1])),
+                        color="Partição:N",
+                        xOffset="Partição:N",
+                        tooltip=["Modelo", "Partição", "F1-Score"],
+                    )
+                    .properties(height=320)
+                )
+                st.altair_chart(chart_splits, use_container_width=True)
+
+        seed_exps = st.session_state.get("seed_experiments")
+        if isinstance(seed_exps, list) and len(seed_exps) > 1:
+            st.divider()
+            st.subheader("Comparação Multi-Seed (Estabilidade dos Algoritmos)")
+            seed_rows = []
+            for e in seed_exps:
+                s_val = e["random_seed"]
+                for ev in [e["baseline_evaluation"], *e["candidate_evaluations"]]:
+                    seed_rows.append(
+                        {
+                            "Seed": str(s_val),
+                            "Modelo": ev["model_name"],
+                            "F1 (Test)": ev["test_metrics"]["f1_score"],
+                            "PR-AUC (Test)": ev["test_metrics"]["pr_auc"],
+                        }
+                    )
+            df_seeds = pd.DataFrame(seed_rows)
+
+            sc_left, sc_right = st.columns(2)
+            with sc_left:
+                st.markdown("**Variação do PR-AUC por Seed**")
+                chart_pr = (
+                    alt.Chart(df_seeds)
+                    .mark_line(point=True)
+                    .encode(
+                        x="Seed:O",
+                        y=alt.Y("PR-AUC (Test):Q", scale=alt.Scale(zero=False)),
+                        color="Modelo:N",
+                        tooltip=["Modelo", "Seed", "PR-AUC (Test)", "F1 (Test)"],
+                    )
+                    .properties(height=300)
+                )
+                st.altair_chart(chart_pr, use_container_width=True)
+
+            with sc_right:
+                st.markdown("**Resumo Estatístico (Média e Desvio-Padrão entre Seeds)**")
+                summary_df = (
+                    df_seeds.groupby("Modelo")[["F1 (Test)", "PR-AUC (Test)"]]
+                    .agg(["mean", "std"])
+                    .round(4)
+                )
+                summary_df.columns = ["F1 Média", "F1 Desvio", "PR-AUC Média", "PR-AUC Desvio"]
+                summary_df = summary_df.sort_values("PR-AUC Média", ascending=False)
+                st.dataframe(summary_df, use_container_width=True)
+
+                best_avg = summary_df.index[0]
+                candidates_only = summary_df.drop(index=["dummy_baseline"], errors="ignore")
+                most_stable = candidates_only["PR-AUC Desvio"].idxmin()
+                st.info(
+                    f"**Conclusão Multi-Seed:** Maior PR-AUC médio = `{best_avg}` ({summary_df.loc[best_avg, 'PR-AUC Média']:.4f}) | "
+                    f"Mais estável (menor desvio) = `{most_stable}` (±{candidates_only.loc[most_stable, 'PR-AUC Desvio']:.4f})"
+                )
 
         st.divider()
         st.subheader("Simulador de Risco de Atraso")
