@@ -208,6 +208,7 @@ with tab_ml:
                 rows.append(
                     {
                         "Modelo": ev["model_name"],
+                        "PR-AUC (Val)": va["pr_auc"],
                         "F1 (Val)": va["f1_score"],
                         "Accuracy (Test)": tm["accuracy"],
                         "Precision (Test)": tm["precision"],
