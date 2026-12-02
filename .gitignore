@@ -77,6 +77,7 @@ htmlcov/
 # Generated datasets and artifacts (keep directory structure via .gitkeep)
 data/generated/*.csv
 data/samples/*.csv
+data/samples/food-delivery-dataset/
 artifacts/models/*.joblib
 artifacts/models/*.pkl
 artifacts/models/*.json
