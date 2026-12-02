@@ -2,8 +2,8 @@
 
 Aplicação local de **análise operacional, previsão de risco de atraso com Machine Learning e agente analítico com LLM local** para operações fictícias de delivery.
 
-> **Status Atual:** Fase 0 Concluída (Preparação Técnica, Requisitos, Arquitetura e Dicionário de Dados)  
-> **Próxima Fase:** Fase 1 — Fundação do Repositório e Pipeline de Dados Determinístico (`B01`–`B06`)
+> **Status Atual:** Fases 0 a 5 Concluídas (Pipeline de Dados, ML Comparativo, Agente Local com Context/Time Resolver, PostgreSQL, API FastAPI e Dashboard Streamlit)  
+> **Suite de Testes:** 20 testes automatizados passando (`tests/unit`, `tests/integration`, `tests/end_to_end`)
 
 ---
 
@@ -29,6 +29,8 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
   Monólito modular em Python, diagramas de camadas/sequência/ML/ER, estrutura de diretórios, arquitetura do LLM local, contratos REST (`/api/v1`), catálogo de ferramentas do agente e Registro de Decisões Arquiteturais (`ADR-01` a `ADR-07`).
 - [**Dicionário de Dados e Regras de Geração (`docs/data_dictionary.md`)**](docs/data_dictionary.md)  
   Definição formal de atraso ($T_{\text{real}} > T_{\text{prometido}} + 5$), esquema completo do dataset, atributos derivados, prevenção de *data leakage*, regras de validação, especificação do gerador sintético e esquema físico PostgreSQL.
+- [**Experimentos de ML e Parametrização (`docs/ml_experiments.md`)**](docs/ml_experiments.md)  
+  Critério de seleção (`PR-AUC (Val)`), catálogo de 6 algoritmos + *baseline*, parâmetros fixos vs. variáveis, estudo multi-seed e ajustes do agente local.
 
 ---
 
@@ -40,7 +42,7 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
 | **Linguagem** | Python 3.11+ |
 | **API Backend** | FastAPI + Pydantic |
 | **Interface Analítica** | Streamlit (`app/dashboard.py`) |
-| **Processamento e ML** | pandas, NumPy, scikit-learn |
+| **Processamento e ML** | pandas, NumPy, scikit-learn, XGBoost, CatBoost |
 | **Persistência Local** | PostgreSQL (metadados/execuções) + Arquivos Locais (CSVs/artefatos) |
 | **Runtime de LLM Local** | Ollama (`localhost`, sem envio de dados a provedores externos) |
 | **Testes Automatizados** | pytest (unitários, integração e E2E) |
