@@ -6,6 +6,7 @@ from ai_ops_copilot.agent.orchestration import (
     AgentOrchestrator,
     resolve_question_context,
     resolve_time_expression,
+    slice_tool_result_for_llm,
 )
 from ai_ops_copilot.agent.runtime import MockLLMProvider
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
@@ -252,3 +253,40 @@ def test_time_resolver_and_tool_time_filtering() -> None:
         call_id="call_t1",
     )
     assert 0 < rec.result["total_orders"] < 300
+
+
+def test_result_slicer_delivers_chewed_payload_to_llm() -> None:
+    ctx = _build_context()
+    reg = ToolRegistry()
+
+    hourly_rec = reg.execute(
+        ToolCallRequest(
+            tool_name="compare_groups",
+            arguments={"group_by": "hour_of_day", "metric": "late_rate"},
+        ),
+        ctx,
+        call_id="call_h1",
+    )
+    assert len(hourly_rec.result["results"]) > 6
+
+    sliced_high = slice_tool_result_for_llm(hourly_rec, "Qual horário tem mais atraso?")
+    assert sliced_high["focus"] == "highest"
+    assert sliced_high["answer_target"] == hourly_rec.result["results"][0]
+    assert "results" not in sliced_high
+    assert len(sliced_high["top_3_context"]) == 3
+
+    sliced_low = slice_tool_result_for_llm(
+        hourly_rec,
+        "e o menor? [Continuação da pergunta anterior: 'Qual horário tem mais atraso?']",
+    )
+    assert sliced_low["focus"] == "lowest"
+    assert sliced_low["answer_target"] == hourly_rec.result["results"][-1]
+    assert "results" not in sliced_low
+
+    ov_rec = reg.execute(
+        ToolCallRequest(tool_name="get_overview", arguments={}),
+        ctx,
+        call_id="call_ov",
+    )
+    sliced_ticket = slice_tool_result_for_llm(ov_rec, "Qual é o ticket médio?")
+    assert set(sliced_ticket.keys()) == {"dataset_id", "total_orders", "avg_order_value"}
