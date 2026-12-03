@@ -388,10 +388,16 @@ with tab_agent:
 
         prompt = st.chat_input("Pergunte algo sobre os pedidos (ex.: Qual região tem maior taxa de atraso?)")
         if prompt and prompt.strip():
-            history_payload = [
-                {"role": m["role"], "content": m["content"]}
-                for m in st.session_state[chat_key][-6:]
-            ]
+            history_payload = []
+            for m in st.session_state[chat_key][-6:]:
+                content = m["content"]
+                if m["role"] == "assistant" and m.get("tool_calls"):
+                    used = [
+                        f"{tc['tool_name']}({tc.get('arguments', {})})"
+                        for tc in m["tool_calls"]
+                    ]
+                    content = f"{content} [Ferramenta usada neste turno: {', '.join(used)}]"
+                history_payload.append({"role": m["role"], "content": content})
             st.session_state[chat_key].append({"role": "user", "content": prompt})
 
             resp = _request(
