@@ -3,6 +3,7 @@ import time
 from uuid import uuid4
 
 from ai_ops_copilot.agent.orchestration.context_resolver import resolve_question_context
+from ai_ops_copilot.agent.orchestration.result_slicer import slice_tool_result_for_llm
 from ai_ops_copilot.agent.orchestration.time_resolver import resolve_time_expression
 from ai_ops_copilot.agent.prompts import build_agent_system_prompt
 from ai_ops_copilot.agent.runtime import LLMProvider
@@ -93,6 +94,7 @@ class AgentOrchestrator:
                 )
                 tool_calls.append(record)
 
+                focused_result = slice_tool_result_for_llm(record, resolved_question)
                 messages.append(
                     {"role": "assistant", "content": turn.model_dump_json()}
                 )
@@ -100,9 +102,9 @@ class AgentOrchestrator:
                     {
                         "role": "user",
                         "content": (
-                            f"Resultado determinístico da ferramenta '{record.tool_name}' "
+                            f"Dados filtrados da ferramenta '{record.tool_name}' "
                             f"(call_id='{record.call_id}'):\n"
-                            f"{json.dumps(record.result, ensure_ascii=False)}"
+                            f"{json.dumps(focused_result, ensure_ascii=False)}"
                         ),
                     }
                 )
