@@ -83,27 +83,49 @@ class ToolRegistry:
         }
 
     def describe_tools(self) -> list[dict[str, Any]]:
-        """Retorna a especificação das 4 ferramentas para injetar no prompt do LLM."""
+        """Retorna a especificação enxuta das 4 ferramentas para economizar tokens e focar a atenção do LLM."""
         return [
             {
                 "name": AllowedToolName.GET_OVERVIEW.value,
-                "description": "Retorna métricas globais do dataset (total de pedidos, taxa de atraso, ticket médio e tempos médios).",
-                "arguments_schema": GetOverviewArgs.model_json_schema(),
+                "description": "Métricas globais do dataset (total_orders, late_rate, avg_order_value, tempos médios).",
+                "arguments": {
+                    "start_date": "YYYY-MM-DD (opcional)",
+                    "end_date": "YYYY-MM-DD (opcional)",
+                    "start_hour": "0..23 (opcional)",
+                    "end_hour": "0..23 (opcional)",
+                },
             },
             {
                 "name": AllowedToolName.COMPARE_GROUPS.value,
-                "description": "Compara grupos do dataset por dimensão (region, order_category, hour_of_day, day_of_week, is_weekend) e métrica.",
-                "arguments_schema": CompareGroupsArgs.model_json_schema(),
+                "description": "Compara grupos ordenados por uma dimensão e uma métrica.",
+                "arguments": {
+                    "group_by": "region | order_category | hour_of_day | day_of_week | is_weekend (obrigatório)",
+                    "metric": "late_rate | order_count | avg_delivery_minutes | avg_prep_minutes | avg_order_value | avg_delay_minutes (obrigatório)",
+                    "start_date": "YYYY-MM-DD (opcional)",
+                    "end_date": "YYYY-MM-DD (opcional)",
+                    "start_hour": "0..23 (opcional)",
+                    "end_hour": "0..23 (opcional)",
+                },
             },
             {
                 "name": AllowedToolName.PREDICT_DELAY_RISK.value,
-                "description": "Prevê a probabilidade e nível de risco de atraso para um pedido usando o modelo de ML treinado.",
-                "arguments_schema": PredictDelayRiskArgs.model_json_schema(),
+                "description": "Prevê risco de atraso de 1 pedido usando o modelo de ML ativo.",
+                "arguments": {
+                    "features": {
+                        "hour_of_day": "0..23",
+                        "day_of_week": "0=segunda .. 5=sábado, 6=domingo",
+                        "region": "north | south | east | west | central",
+                        "order_category": "restaurant | fast_food | market | pharmacy | bakery",
+                        "order_value": "float > 0",
+                        "estimated_prep_minutes": "int 1..180",
+                        "estimated_delivery_minutes": "int 1..180",
+                    }
+                },
             },
             {
                 "name": AllowedToolName.GET_MODEL_EVALUATION.value,
-                "description": "Retorna as métricas do experimento de ML (baseline vs candidatos, Precision, Recall, F1, PR-AUC).",
-                "arguments_schema": GetModelEvaluationArgs.model_json_schema(),
+                "description": "Retorna o modelo de ML vencedor e suas métricas de avaliação vs baseline.",
+                "arguments": {},
             },
         ]
 
@@ -257,7 +279,12 @@ class ToolRegistry:
                 code="MODEL_NOT_AVAILABLE",
                 message="Nenhum modelo de ML treinado está carregado no contexto.",
             )
-        args: PredictDelayRiskArgs = self._validate_args(PredictDelayRiskArgs, raw_args)  # type: ignore[assignment]
+        normalized_args = (
+            raw_args
+            if "features" in raw_args
+            else {"features": raw_args}
+        )
+        args: PredictDelayRiskArgs = self._validate_args(PredictDelayRiskArgs, normalized_args)  # type: ignore[assignment]
         prediction = predict_order_delay_risk(
             pipeline=context.model_pipeline,
             features=args.features,
