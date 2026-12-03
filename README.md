@@ -98,3 +98,63 @@ flowchart TD
 - [x] **Fase 4 — Qualidade e Persistência:** Benchmark de 30 perguntas (`B15`) e repositórios PostgreSQL (`B16`).
 - [x] **Fase 5 — Produto e Entrega:** Endpoints FastAPI (`B17`), interface Streamlit (`B18`), testes E2E (`B19`) e relatórios finais (`B20`).
 
+---
+
+## Como Executar Localmente
+
+### 1. Pré-requisitos
+- **Python 3.11+**
+- **PostgreSQL** rodando localmente (com o banco `ai_ops_copilot` criado)
+- **Ollama** (opcional para Dados/Analytics/ML; necessário para as abas do Agente e Benchmark):
+  ```powershell
+  ollama pull qwen2.5:3b
+  ```
+
+### 2. Clonar e Configurar o Ambiente
+
+```powershell
+git clone https://github.com/Felipssv/AI-Ops-Copilot.git
+cd AI-Ops-Copilot
+
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+
+pip install -r requirements.txt
+pip install -e . --no-deps
+```
+
+Crie o arquivo `.env` a partir do `.env.example` e ajuste sua senha do PostgreSQL em `POSTGRES_DSN`:
+```powershell
+Copy-Item .env.example .env
+```
+
+### 3. Subir a Aplicação Completa (Recomendado)
+
+Com a `venv` ativada, execute o script unificado que sobe a API FastAPI (`8000`) e o Dashboard Streamlit (`8501`) juntos (`Ctrl+C` encerra ambos):
+```powershell
+python scripts/run_app.py
+```
+
+- **Dashboard Streamlit:** `http://localhost:8501`
+- **Documentação Swagger da API:** `http://127.0.0.1:8000/docs`
+
+### 4. Subir API e Dashboard Separadamente (Modo Debug)
+
+Em dois terminais com a `venv` ativada:
+
+- **Terminal 1 (API FastAPI):**
+  ```powershell
+  uvicorn ai_ops_copilot.api.main:app --port 8000
+  ```
+- **Terminal 2 (Dashboard Streamlit):**
+  ```powershell
+  streamlit run app/dashboard.py
+  ```
+
+### 5. Executar os Testes Automatizados (`pytest`)
+
+```powershell
+pytest -v
+```
+*(Os testes utilizam `MockLLMProvider` e conexão simulada, rodando sem necessidade de Ollama ou PostgreSQL ativos.)*
+
