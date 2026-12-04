@@ -29,6 +29,7 @@ _FILTERABLE_COLUMNS = frozenset(
 
 class GetOverviewArgs(BaseModel):
     dataset_id: str | None = None
+    filters: dict[str, Any] | None = None
     start_date: str | None = None
     end_date: str | None = None
     start_hour: int | None = None
@@ -38,7 +39,8 @@ class GetOverviewArgs(BaseModel):
 class CompareGroupsArgs(BaseModel):
     dataset_id: str | None = None
     group_by: GroupByDimension
-    metric: AnalyticsMetric
+    metric: AnalyticsMetric = "late_rate"
+    metrics: list[AnalyticsMetric] | None = None
     filters: dict[str, Any] | None = None
     start_date: str | None = None
     end_date: str | None = None
@@ -100,7 +102,9 @@ class ToolRegistry:
                 "description": "Compara grupos ordenados por uma dimensão e uma métrica.",
                 "arguments": {
                     "group_by": "region | order_category | hour_of_day | day_of_week | is_weekend (obrigatório)",
-                    "metric": "late_rate | order_count | avg_delivery_minutes | avg_prep_minutes | avg_order_value | avg_delay_minutes (obrigatório)",
+                    "metric": "late_rate | order_count | avg_delivery_minutes | avg_prep_minutes | avg_order_value | avg_delay_minutes",
+                    "metrics": "lista opcional de métricas quando o usuário pedir mais de uma métrica na mesma pergunta",
+                    "filters": "dict opcional ex.: {'region': 'central', 'order_category': 'restaurant'}",
                     "start_date": "YYYY-MM-DD (opcional)",
                     "end_date": "YYYY-MM-DD (opcional)",
                     "start_hour": "0..23 (opcional)",
@@ -206,6 +210,28 @@ class ToolRegistry:
             )
         return filtered
 
+    def _apply_dimension_filters(
+        self, df: pd.DataFrame, filters: dict[str, Any] | None
+    ) -> pd.DataFrame:
+        if not filters:
+            return df
+        filtered = enrich_orders_features(df)
+        for col, val in filters.items():
+            if col not in _FILTERABLE_COLUMNS:
+                raise DomainError(
+                    code="INVALID_TOOL_ARGUMENTS",
+                    message=f"Filtro '{col}' não permitido.",
+                    details={"allowed_filters": sorted(_FILTERABLE_COLUMNS)},
+                )
+            filtered = filtered.loc[filtered[col] == val]
+        if filtered.empty:
+            raise DomainError(
+                code="NO_DATA_FOR_PERIOD",
+                message="Não há registros no dataset para os filtros informados.",
+                details={"filters": filters},
+            )
+        return filtered
+
     def _run_get_overview(
         self, raw_args: dict[str, Any], context: AgentExecutionContext
     ) -> dict[str, Any]:
@@ -218,6 +244,7 @@ class ToolRegistry:
             args.start_hour,
             args.end_hour,
         )
+        df = self._apply_dimension_filters(df, args.filters)
         overview = compute_overview_metrics(df, dataset_id=target_id)
         return overview.model_dump()
 
@@ -233,42 +260,66 @@ class ToolRegistry:
             args.start_hour,
             args.end_hour,
         )
+        df = self._apply_dimension_filters(df, args.filters)
 
-        if args.filters:
-            df = enrich_orders_features(df)
-            for col, val in args.filters.items():
-                if col not in _FILTERABLE_COLUMNS:
-                    raise DomainError(
-                        code="INVALID_TOOL_ARGUMENTS",
-                        message=f"Filtro '{col}' não permitido.",
-                        details={"allowed_filters": sorted(_FILTERABLE_COLUMNS)},
-                    )
-                df = df.loc[df[col] == val]
+        metric_list = list(dict.fromkeys(args.metrics)) if args.metrics else [args.metric]
+        applied_filters = {
+            k: v
+            for k, v in {
+                "filters": args.filters,
+                "start_date": args.start_date,
+                "end_date": args.end_date,
+                "start_hour": args.start_hour,
+                "end_hour": args.end_hour,
+            }.items()
+            if v is not None
+        }
 
-        comparison = compare_groups(
-            df,
-            dataset_id=target_id,
-            group_by=args.group_by,
-            metric=args.metric,
-        )
-        raw_payload = comparison.model_dump()
-        results = raw_payload.get("results", [])
-        summary = (
-            {
-                "highest": results[0],
-                "lowest": results[-1],
-                "highest_text": f"{results[0]['group']} ({results[0]['value']})",
-                "lowest_text": f"{results[-1]['group']} ({results[-1]['value']})",
+        if len(metric_list) == 1:
+            single_metric = metric_list[0]
+            comparison = compare_groups(
+                df,
+                dataset_id=target_id,
+                group_by=args.group_by,
+                metric=single_metric,
+            )
+            raw_payload = comparison.model_dump()
+            results = raw_payload.get("results", [])
+            summary = (
+                {
+                    "highest": results[0],
+                    "lowest": results[-1],
+                    "highest_text": f"{results[0]['group']} ({results[0]['value']})",
+                    "lowest_text": f"{results[-1]['group']} ({results[-1]['value']})",
+                }
+                if results
+                else {}
+            )
+            return {
+                "dataset_id": raw_payload["dataset_id"],
+                "group_by": raw_payload["group_by"],
+                "metric": raw_payload["metric"],
+                "applied_filters": applied_filters,
+                "summary": summary,
+                "results": results,
             }
-            if results
-            else {}
-        )
+
+        by_metric: dict[str, Any] = {}
+        for m in metric_list:
+            comp = compare_groups(df, dataset_id=target_id, group_by=args.group_by, metric=m)
+            res_list = comp.model_dump().get("results", [])
+            by_metric[m] = {
+                "summary": (
+                    {"highest": res_list[0], "lowest": res_list[-1]} if res_list else {}
+                ),
+                "results": res_list,
+            }
         return {
-            "dataset_id": raw_payload["dataset_id"],
-            "group_by": raw_payload["group_by"],
-            "metric": raw_payload["metric"],
-            "summary": summary,
-            "results": results,
+            "dataset_id": target_id,
+            "group_by": args.group_by,
+            "metrics": metric_list,
+            "applied_filters": applied_filters,
+            "by_metric": by_metric,
         }
 
     def _run_predict_delay_risk(
