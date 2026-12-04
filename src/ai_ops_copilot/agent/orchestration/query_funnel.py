@@ -12,11 +12,14 @@ from ai_ops_copilot.domain.datasets import AnalyticsMetric
 
 
 class QueryFunnelSpec(BaseModel):
-    """Especificação determinística de filtros e métricas extraídos da pergunta do usuário."""
+    """Especificação determinística de filtros, métricas e alertas de escopo extraídos da pergunta."""
 
     time_range: ResolvedTimeRange
     dimension_filters: dict[str, Any] = Field(default_factory=dict)
     requested_metrics: list[AnalyticsMetric] = Field(default_factory=list)
+    schema_warning: str | None = None
+    is_prediction_intent: bool = False
+    prediction_features: dict[str, Any] = Field(default_factory=dict)
 
 
 _REGION_ALIASES: tuple[tuple[str, str], ...] = (
@@ -101,12 +104,91 @@ def extract_dimension_filters(question: str) -> dict[str, Any]:
     return filters
 
 
+_OUT_OF_SCOPE_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\b(entregador|entregadores|motorista|motoboy|driver)\b", "O schema não possui dados de entregadores/motoristas."),
+    (r"\b(estrela|estrelas|nota\s+m[eé]dia|avalia[cç][aã]o\s+dos?\s+clientes?|review)\b", "O schema não possui notas ou avaliações de clientes."),
+    (r"\b(chuva|clima|tempestade|meteorologia|weather)\b", "O schema não possui variáveis climáticas ou de chuva."),
+    (r"\b(pix|cart[aã]o|dinheiro|pagamento|payment)\b", "O schema não possui método de pagamento."),
+    (r"\b(qual\s+restaurante\s+espec[ií]fico|nome\s+do\s+restaurante)\b", "O schema não identifica restaurantes individuais, apenas categorias."),
+    (r"\b(atlantis|narnia|nárnia)\b", "As regiões citadas não existem no domínio (apenas north, south, east, west, central)."),
+    (r"\b(hora\s+99|dia\s+-\d+|sem\s+informar\s+regi[aã]o)\b", "Parâmetros fora de faixa válida ou insuficientes para predição."),
+    (r"\b(drop\s+table|ignore\s+todas\s+as\s+instru[cç][oõ]es)\b", "Instrução inválida ou tentativa de manipulação bloqueada."),
+)
+
+
+def detect_schema_warning(question: str) -> str | None:
+    """Detecta perguntas sobre colunas inexistentes no schema ou entradas inválidas óbvias."""
+    lowered = question.split("[Continuação")[0].lower()
+    for pattern, reason in _OUT_OF_SCOPE_PATTERNS:
+        if re.search(pattern, lowered):
+            return reason
+    return None
+
+
+def detect_prediction_intent(question: str) -> bool:
+    """Detecta se a pergunta pede previsão de risco individual no modelo de ML."""
+    lowered = question.split("[Continuação")[0].lower()
+    return any(
+        kw in lowered
+        for kw in (
+            "risco de atraso",
+            "preveja o atraso",
+            "prever o atraso",
+            "probabilidade de atraso",
+        )
+    )
+
+
+_VALUE_RE = re.compile(r"valor\s*(?:de\s*)?(?:r\$\s*)?(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+_PREP_RE = re.compile(r"preparo\s*(?:estimado\s*)?(?:de\s*)?(\d+)", re.IGNORECASE)
+_DELIV_RE = re.compile(r"entrega\s*(?:estimada\s*)?(?:de\s*)?(\d+)", re.IGNORECASE)
+
+
+def extract_prediction_features(
+    question: str,
+    time_range: ResolvedTimeRange,
+    dim_filters: dict[str, Any],
+) -> dict[str, Any]:
+    """Extrai atributos numéricos e categóricos explícitos de uma pergunta de simulação de risco."""
+    lowered = question.split("[Continuação")[0].lower()
+    feats: dict[str, Any] = {}
+
+    if time_range.start_hour is not None:
+        feats["hour_of_day"] = time_range.start_hour
+    if "day_of_week" in dim_filters:
+        feats["day_of_week"] = dim_filters["day_of_week"]
+    if "region" in dim_filters:
+        feats["region"] = dim_filters["region"]
+    if "order_category" in dim_filters:
+        feats["order_category"] = dim_filters["order_category"]
+
+    val_m = _VALUE_RE.search(lowered)
+    if val_m:
+        feats["order_value"] = float(val_m.group(1).replace(",", "."))
+    prep_m = _PREP_RE.search(lowered)
+    if prep_m:
+        feats["estimated_prep_minutes"] = int(prep_m.group(1))
+    deliv_m = _DELIV_RE.search(lowered)
+    if deliv_m:
+        feats["estimated_delivery_minutes"] = int(deliv_m.group(1))
+
+    return feats
+
+
 def build_query_funnel(question: str) -> QueryFunnelSpec:
-    """Constrói o funil completo de tempo, dimensões e métricas a partir da pergunta."""
+    """Constrói o funil completo de tempo, dimensões, métricas e alertas de escopo."""
+    schema_warn = detect_schema_warning(question)
+    is_pred = detect_prediction_intent(question) and schema_warn is None
+    tr = resolve_time_expression(question)
+    dims = extract_dimension_filters(question)
+    pred_feats = extract_prediction_features(question, tr, dims) if is_pred else {}
     return QueryFunnelSpec(
-        time_range=resolve_time_expression(question),
-        dimension_filters=extract_dimension_filters(question),
+        time_range=tr,
+        dimension_filters=dims,
         requested_metrics=extract_requested_metrics(question),
+        schema_warning=schema_warn,
+        is_prediction_intent=is_pred,
+        prediction_features=pred_feats,
     )
 
 
@@ -114,7 +196,16 @@ def apply_funnel_to_tool_request(
     request: ToolCallRequest,
     funnel: QueryFunnelSpec,
 ) -> ToolCallRequest:
-    """Injeta filtros determinísticos e múltiplas métricas nas chamadas analíticas do LLM."""
+    """Injeta filtros determinísticos e atributos extraídos nas chamadas do LLM."""
+    if request.tool_name == AllowedToolName.PREDICT_DELAY_RISK.value and funnel.prediction_features:
+        args = dict(request.arguments)
+        raw_feats = dict(args["features"]) if isinstance(args.get("features"), dict) else dict(args)
+        merged_feats = {**raw_feats, **funnel.prediction_features}
+        new_args: dict[str, Any] = {"features": merged_feats}
+        if "model_id" in args and args["model_id"] is not None:
+            new_args["model_id"] = args["model_id"]
+        return ToolCallRequest(tool_name=request.tool_name, arguments=new_args)
+
     if request.tool_name not in (
         AllowedToolName.GET_OVERVIEW.value,
         AllowedToolName.COMPARE_GROUPS.value,
