@@ -23,6 +23,7 @@ from ai_ops_copilot.domain.agent import (
 )
 from ai_ops_copilot.domain.datasets import SyntheticDatasetConfig
 from ai_ops_copilot.domain.exceptions import DomainError, LLMUnavailableError
+from ai_ops_copilot.ml.training import run_training_experiment
 
 
 def _build_context() -> AgentExecutionContext:
@@ -337,3 +338,83 @@ def test_query_funnel_exact_hour_and_multi_metric_slicing() -> None:
     returned_hours = {int(item["group"]) for item in range_rec.result["results"]}
     assert returned_hours.issubset({8, 9, 10})
     assert 11 not in returned_hours
+
+
+def test_predict_alias_normalization_and_invalid_args_recovery() -> None:
+    df = generate_synthetic_orders_df(
+        SyntheticDatasetConfig(number_of_orders=250, random_seed=42)
+    )
+    train_res = run_training_experiment(df, dataset_id="ds_p", random_seed=42)
+    ctx = AgentExecutionContext(
+        dataset_id="ds_p",
+        orders_df=df,
+        model_pipeline=train_res.best_pipeline,
+    )
+    reg = ToolRegistry()
+
+    # 1. Testa normalização de aliases em português + unidades em strings + descarte de chaves extras
+    pred_rec = reg.execute(
+        ToolCallRequest(
+            tool_name="predict_delay_risk",
+            arguments={
+                "dataset_id": "ds_p",
+                "is_weekend": True,
+                "hora": "19h",
+                "day_of_week": "sábado",
+                "region": "centro",
+                "categoria": "restaurante",
+                "valor": "R$ 120",
+                "prep_minutes": "25 min",
+                "delivery_minutes": "25 min",
+            },
+        ),
+        ctx,
+        call_id="call_pred_pt",
+    )
+    assert "risk_probability" in pred_rec.result
+
+    # 1b. Verifica extração determinística completa da Q15 no QueryFunnel
+    q15 = "Qual o risco de atraso para um pedido de restaurante às 19h de sábado na região central, valor 120, preparo 25 min e entrega 25 min?"
+    f15 = build_query_funnel(q15)
+    assert f15.is_prediction_intent is True
+    assert f15.prediction_features == {
+        "hour_of_day": 19,
+        "day_of_week": 5,
+        "region": "central",
+        "order_category": "restaurant",
+        "order_value": 120.0,
+        "estimated_prep_minutes": 25,
+        "estimated_delivery_minutes": 25,
+    }
+
+    # 2. Testa recuperação automática de INVALID_TOOL_ARGUMENTS + alerta de schema (Q21)
+    q21 = "Qual é o nome do entregador com mais atrasos?"
+    assert build_query_funnel(q21).schema_warning is not None
+
+    mock_llm = MockLLMProvider(
+        responses=[
+            LLMTurnResponse(
+                action="call_tool",
+                tool_call=ToolCallRequest(
+                    tool_name="compare_groups",
+                    arguments={"group_by": "entregador", "metric": "late_rate"},
+                ),
+            ),
+            LLMTurnResponse(
+                action="final_answer",
+                answer="O dataset não possui coluna de entregador.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.LIMITATION,
+                        statement="Atributo entregador ausente no schema.",
+                    )
+                ],
+                limitations=["Coluna de entregador inexistente."],
+            ),
+        ]
+    )
+    orchestrator = AgentOrchestrator(llm_provider=mock_llm, tool_registry=reg)
+    resp = orchestrator.run(q21, ctx)
+    assert resp.status == "completed"
+    assert len(resp.tool_calls) == 0
+    assert len(resp.limitations) == 1
