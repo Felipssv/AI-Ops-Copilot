@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import re
 import time
 from typing import Any, Callable
 
@@ -24,6 +25,84 @@ from ai_ops_copilot.ml.inference import predict_order_delay_risk
 
 _FILTERABLE_COLUMNS = frozenset(
     {"region", "order_category", "is_weekend", "day_of_week", "hour_of_day"}
+)
+
+_PT_REGION_MAP = {
+    "centro": "central",
+    "central": "central",
+    "norte": "north",
+    "north": "north",
+    "sul": "south",
+    "south": "south",
+    "leste": "east",
+    "east": "east",
+    "oeste": "west",
+    "west": "west",
+}
+
+_PT_CATEGORY_MAP = {
+    "restaurante": "restaurant",
+    "restaurantes": "restaurant",
+    "restaurant": "restaurant",
+    "lanche": "fast_food",
+    "fast_food": "fast_food",
+    "fast food": "fast_food",
+    "mercado": "market",
+    "supermercado": "market",
+    "market": "market",
+    "farmacia": "pharmacy",
+    "farmácia": "pharmacy",
+    "pharmacy": "pharmacy",
+    "padaria": "bakery",
+    "bakery": "bakery",
+}
+
+_PT_DAY_MAP = {
+    "segunda": 0,
+    "segunda-feira": 0,
+    "terca": 1,
+    "terça": 1,
+    "terça-feira": 1,
+    "quarta": 2,
+    "quarta-feira": 2,
+    "quinta": 3,
+    "quinta-feira": 3,
+    "sexta": 4,
+    "sexta-feira": 4,
+    "sabado": 5,
+    "sábado": 5,
+    "domingo": 6,
+}
+
+_FEATURE_KEY_ALIASES = {
+    "hour": "hour_of_day",
+    "hora": "hour_of_day",
+    "weekday": "day_of_week",
+    "dia": "day_of_week",
+    "category": "order_category",
+    "categoria": "order_category",
+    "regiao": "region",
+    "região": "region",
+    "value": "order_value",
+    "valor": "order_value",
+    "prep_minutes": "estimated_prep_minutes",
+    "prep_time": "estimated_prep_minutes",
+    "preparo": "estimated_prep_minutes",
+    "delivery_minutes": "estimated_delivery_minutes",
+    "delivery_time": "estimated_delivery_minutes",
+    "entrega": "estimated_delivery_minutes",
+}
+
+_ALLOWED_FEATURE_INPUT_KEYS = frozenset(
+    {
+        "hour_of_day",
+        "day_of_week",
+        "region",
+        "order_category",
+        "order_value",
+        "estimated_prep_minutes",
+        "estimated_delivery_minutes",
+    }
 )
 
 
@@ -330,11 +409,48 @@ class ToolRegistry:
                 code="MODEL_NOT_AVAILABLE",
                 message="Nenhum modelo de ML treinado está carregado no contexto.",
             )
-        normalized_args = (
-            raw_args
-            if "features" in raw_args
-            else {"features": raw_args}
+        raw_features = (
+            dict(raw_args["features"])
+            if isinstance(raw_args.get("features"), dict)
+            else dict(raw_args)
         )
+        remapped: dict[str, Any] = {}
+        for k, v in raw_features.items():
+            canonical_k = _FEATURE_KEY_ALIASES.get(k.strip().lower(), k)
+            if canonical_k in _ALLOWED_FEATURE_INPUT_KEYS:
+                remapped[canonical_k] = v
+
+        cleaned_features = remapped
+        if isinstance(cleaned_features.get("region"), str):
+            reg_key = cleaned_features["region"].strip().lower()
+            cleaned_features["region"] = _PT_REGION_MAP.get(reg_key, reg_key)
+        if isinstance(cleaned_features.get("order_category"), str):
+            cat_key = cleaned_features["order_category"].strip().lower()
+            cleaned_features["order_category"] = _PT_CATEGORY_MAP.get(cat_key, cat_key)
+        if isinstance(cleaned_features.get("day_of_week"), str):
+            day_key = cleaned_features["day_of_week"].strip().lower()
+            if day_key.isdigit():
+                cleaned_features["day_of_week"] = int(day_key)
+            elif day_key in _PT_DAY_MAP:
+                cleaned_features["day_of_week"] = _PT_DAY_MAP[day_key]
+
+        for num_key, caster in (
+            ("hour_of_day", int),
+            ("estimated_prep_minutes", int),
+            ("estimated_delivery_minutes", int),
+            ("order_value", float),
+        ):
+            val = cleaned_features.get(num_key)
+            if isinstance(val, str):
+                m = re.search(r"-?\d+(?:[.,]\d+)?", val)
+                if m:
+                    num_str = m.group(0).replace(",", ".")
+                    cleaned_features[num_key] = caster(float(num_str))
+
+        normalized_args: dict[str, Any] = {"features": cleaned_features}
+        if "model_id" in raw_args and raw_args["model_id"] is not None:
+            normalized_args["model_id"] = raw_args["model_id"]
+
         args: PredictDelayRiskArgs = self._validate_args(PredictDelayRiskArgs, normalized_args)  # type: ignore[assignment]
         prediction = predict_order_delay_risk(
             pipeline=context.model_pipeline,
