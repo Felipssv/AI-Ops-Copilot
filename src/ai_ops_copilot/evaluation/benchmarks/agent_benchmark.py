@@ -118,6 +118,9 @@ class AgentBenchmarkRunner:
         try:
             response = self.orchestrator.run(q.question, context)
         except Exception as exc:
+            err_msg = str(exc)
+            if hasattr(exc, "details") and getattr(exc, "details"):
+                err_msg = f"{err_msg} | details={getattr(exc, 'details')}"
             return BenchmarkQuestionResult(
                 question_id=q.question_id,
                 category=q.category,
@@ -126,7 +129,7 @@ class AgentBenchmarkRunner:
                 evidence_traceable=False,
                 limitation_recognized=False,
                 duration_ms=0,
-                error=str(exc),
+                error=err_msg,
             )
 
         used_tools = [tc.tool_name.value for tc in response.tool_calls]
