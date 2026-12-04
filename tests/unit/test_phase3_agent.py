@@ -4,6 +4,8 @@ import pytest
 
 from ai_ops_copilot.agent.orchestration import (
     AgentOrchestrator,
+    apply_funnel_to_tool_request,
+    build_query_funnel,
     resolve_question_context,
     resolve_time_expression,
     slice_tool_result_for_llm,
@@ -290,3 +292,32 @@ def test_result_slicer_delivers_chewed_payload_to_llm() -> None:
     )
     sliced_ticket = slice_tool_result_for_llm(ov_rec, "Qual é o ticket médio?")
     assert set(sliced_ticket.keys()) == {"dataset_id", "total_orders", "avg_order_value"}
+
+
+def test_query_funnel_exact_hour_and_multi_metric_slicing() -> None:
+    ctx = _build_context()
+    reg = ToolRegistry()
+
+    q = "qual região atrasa mais e qual o ticket médio às 11 horas?"
+    funnel = build_query_funnel(q)
+    assert funnel.time_range.start_hour == 11
+    assert funnel.time_range.end_hour == 11
+    assert funnel.requested_metrics == ["late_rate", "avg_order_value"]
+
+    # Mesmo se o LLM esquecer end_hour e mandar só 1 métrica, o funil corrige ambos!
+    raw_req = ToolCallRequest(
+        tool_name="compare_groups",
+        arguments={"group_by": "region", "metric": "late_rate", "start_hour": 11},
+    )
+    funneled_req = apply_funnel_to_tool_request(raw_req, funnel)
+    assert funneled_req.arguments["start_hour"] == 11
+    assert funneled_req.arguments["end_hour"] == 11
+    assert funneled_req.arguments["metrics"] == ["late_rate", "avg_order_value"]
+
+    rec = reg.execute(funneled_req, ctx, call_id="call_f1")
+    assert "by_metric" in rec.result
+    assert set(rec.result["by_metric"].keys()) == {"late_rate", "avg_order_value"}
+
+    sliced = slice_tool_result_for_llm(rec, q)
+    assert "answer_target" in sliced["by_metric"]["late_rate"]
+    assert "answer_target" in sliced["by_metric"]["avg_order_value"]
