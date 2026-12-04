@@ -52,8 +52,8 @@ Implementados em [`src/ai_ops_copilot/agent/orchestration/time_resolver.py`](../
 | **Janelas de calendário** | `"semana passada"`, `"último mês"` / `"mês passado"`, `"ano passado"` | `start_date = "YYYY-MM-DD"`, `end_date = "YYYY-MM-DD"` |
 | **Data única explícita** | `"05/01/2026"` ou `"2026-01-05"` | `start_date = end_date = "2026-01-05"` |
 | **Intervalo de datas** | `"01/01/2026 a 15/01/2026"` ou `"2026-01-01 até 2026-01-15"` | `start_date = "2026-01-01"`, `end_date = "2026-01-15"` |
-| **Hora exata (pontual)** | `"às 11 horas"`, `"às 11h"`, `"11:00"`, `"na hora 11"` | `start_hour = 11`, `end_hour = 11` (`11:00:00`–`11:59:59`, inclusivo) |
-| **Faixa de horas** | `"das 18h às 22h"`, `"entre 11 e 14 horas"` | `start_hour = 18`, `end_hour = 22` (`18:00:00`–`22:59:59`, inclusivo) |
+| **Hora exata (pontual)** | `"às 11 horas"`, `"às 11h"`, `"11:00"`, `"na hora 11"` | `start_hour = 11`, `end_hour = 12` (`[11, 12)` = `11:00:00`–`11:59:59`) |
+| **Faixa de horas (semiaberta)** | `"das 8h às 11h"`, `"das 18h às 22h"` | `start_hour = 8`, `end_hour = 11` (`[8, 11)` = `08:00:00`–`10:59:59`, `end_hour` exclusivo) |
 
 ---
 
