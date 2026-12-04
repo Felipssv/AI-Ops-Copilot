@@ -93,8 +93,8 @@ class ToolRegistry:
                 "arguments": {
                     "start_date": "YYYY-MM-DD (opcional)",
                     "end_date": "YYYY-MM-DD (opcional)",
-                    "start_hour": "0..23 (opcional)",
-                    "end_hour": "0..23 (opcional)",
+                    "start_hour": "0..23 inclusivo (opcional)",
+                    "end_hour": "1..24 exclusivo, ex.: 8 e 11 = 08:00..10:59 (opcional)",
                 },
             },
             {
@@ -107,8 +107,8 @@ class ToolRegistry:
                     "filters": "dict opcional ex.: {'region': 'central', 'order_category': 'restaurant'}",
                     "start_date": "YYYY-MM-DD (opcional)",
                     "end_date": "YYYY-MM-DD (opcional)",
-                    "start_hour": "0..23 (opcional)",
-                    "end_hour": "0..23 (opcional)",
+                    "start_hour": "0..23 inclusivo (opcional)",
+                    "end_hour": "1..24 exclusivo, ex.: 8 e 11 = 08:00..10:59 (opcional)",
                 },
             },
             {
@@ -195,7 +195,7 @@ class ToolRegistry:
         if start_hour is not None:
             filtered = filtered.loc[filtered["hour_of_day"] >= start_hour]
         if end_hour is not None:
-            filtered = filtered.loc[filtered["hour_of_day"] <= end_hour]
+            filtered = filtered.loc[filtered["hour_of_day"] < end_hour]
 
         if filtered.empty:
             raise DomainError(

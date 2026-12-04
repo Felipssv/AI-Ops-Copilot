@@ -6,12 +6,12 @@ from pydantic import BaseModel, Field
 
 
 class ResolvedTimeRange(BaseModel):
-    """Intervalo de datas e/ou horas extraído deterministicamente de linguagem natural."""
+    """Intervalo de datas e/ou horas extraído deterministicamente ([start_hour, end_hour) semiaberto)."""
 
     start_date: str | None = None
     end_date: str | None = None
     start_hour: int | None = Field(default=None, ge=0, le=23)
-    end_hour: int | None = Field(default=None, ge=0, le=23)
+    end_hour: int | None = Field(default=None, ge=1, le=24)
     matched_expression: str | None = None
 
     @property
@@ -121,16 +121,23 @@ def resolve_time_expression(
     hour_range_match = _HOUR_RANGE_RE.search(lowered)
     if hour_range_match:
         h1, h2 = int(hour_range_match.group(1)), int(hour_range_match.group(2))
-        if 0 <= h1 <= 23 and 0 <= h2 <= 23:
-            start_hour, end_hour = min(h1, h2), max(h1, h2)
-            matched.append(hour_range_match.group(0))
+        if h2 == 0 and 0 < h1 <= 23:
+            h2 = 24
+        if 0 <= h1 <= 23 and 0 <= h2 <= 24:
+            low_h, high_h = min(h1, h2), max(h1, h2)
+            if low_h == high_h and low_h < 24:
+                high_h = low_h + 1
+            if 0 <= low_h < high_h <= 24:
+                start_hour, end_hour = low_h, high_h
+                matched.append(hour_range_match.group(0))
     else:
         single_hour_match = _SINGLE_HOUR_RE.search(lowered)
         if single_hour_match:
             raw_h = single_hour_match.group(1) or single_hour_match.group(2)
             h_val = int(raw_h)
             if 0 <= h_val <= 23:
-                start_hour = end_hour = h_val
+                start_hour = h_val
+                end_hour = h_val + 1
                 matched.append(single_hour_match.group(0).strip())
 
     return ResolvedTimeRange(
