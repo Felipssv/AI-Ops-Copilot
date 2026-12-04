@@ -301,7 +301,7 @@ def test_query_funnel_exact_hour_and_multi_metric_slicing() -> None:
     q = "qual região atrasa mais e qual o ticket médio às 11 horas?"
     funnel = build_query_funnel(q)
     assert funnel.time_range.start_hour == 11
-    assert funnel.time_range.end_hour == 11
+    assert funnel.time_range.end_hour == 12
     assert funnel.requested_metrics == ["late_rate", "avg_order_value"]
 
     # Mesmo se o LLM esquecer end_hour e mandar só 1 métrica, o funil corrige ambos!
@@ -311,7 +311,7 @@ def test_query_funnel_exact_hour_and_multi_metric_slicing() -> None:
     )
     funneled_req = apply_funnel_to_tool_request(raw_req, funnel)
     assert funneled_req.arguments["start_hour"] == 11
-    assert funneled_req.arguments["end_hour"] == 11
+    assert funneled_req.arguments["end_hour"] == 12
     assert funneled_req.arguments["metrics"] == ["late_rate", "avg_order_value"]
 
     rec = reg.execute(funneled_req, ctx, call_id="call_f1")
@@ -321,3 +321,19 @@ def test_query_funnel_exact_hour_and_multi_metric_slicing() -> None:
     sliced = slice_tool_result_for_llm(rec, q)
     assert "answer_target" in sliced["by_metric"]["late_rate"]
     assert "answer_target" in sliced["by_metric"]["avg_order_value"]
+
+    # Verifica intervalo semiaberto [8, 11) -> horas 8, 9, 10 (exclui 11!)
+    range_funnel = build_query_funnel("qual horário atrasa mais das 8h às 11h?")
+    assert range_funnel.time_range.start_hour == 8
+    assert range_funnel.time_range.end_hour == 11
+    range_req = apply_funnel_to_tool_request(
+        ToolCallRequest(
+            tool_name="compare_groups",
+            arguments={"group_by": "hour_of_day", "metric": "late_rate"},
+        ),
+        range_funnel,
+    )
+    range_rec = reg.execute(range_req, ctx, call_id="call_r1")
+    returned_hours = {int(item["group"]) for item in range_rec.result["results"]}
+    assert returned_hours.issubset({8, 9, 10})
+    assert 11 not in returned_hours
