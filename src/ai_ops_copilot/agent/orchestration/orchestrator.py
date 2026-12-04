@@ -3,8 +3,11 @@ import time
 from uuid import uuid4
 
 from ai_ops_copilot.agent.orchestration.context_resolver import resolve_question_context
+from ai_ops_copilot.agent.orchestration.query_funnel import (
+    apply_funnel_to_tool_request,
+    build_query_funnel,
+)
 from ai_ops_copilot.agent.orchestration.result_slicer import slice_tool_result_for_llm
-from ai_ops_copilot.agent.orchestration.time_resolver import resolve_time_expression
 from ai_ops_copilot.agent.prompts import build_agent_system_prompt
 from ai_ops_copilot.agent.runtime import LLMProvider
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
@@ -50,14 +53,16 @@ class AgentOrchestrator:
                 messages.append({"role": msg.role, "content": msg.content})
 
         resolved_question = resolve_question_context(question, history)
-        time_range = resolve_time_expression(resolved_question)
-        if time_range.has_filter:
-            resolved_question = (
+        funnel = build_query_funnel(resolved_question)
+        prompt_question = resolved_question
+        if funnel.time_range.has_filter or funnel.dimension_filters or len(funnel.requested_metrics) > 1:
+            prompt_question = (
                 f"{resolved_question} "
-                f"[Filtro temporal detectado: {time_range.model_dump(exclude_none=True)}]"
+                f"[Funil detectado: tempo={funnel.time_range.model_dump(exclude_none=True)}, "
+                f"filtros={funnel.dimension_filters}, metricas={funnel.requested_metrics}]"
             )
         messages.append(
-            {"role": "user", "content": f"Pergunta do analista (dados): {resolved_question}"}
+            {"role": "user", "content": f"Pergunta do analista (dados): {prompt_question}"}
         )
 
         tool_calls: list[ToolCallRecord] = []
@@ -87,8 +92,9 @@ class AgentOrchestrator:
                     )
 
                 call_id = f"call_{len(tool_calls) + 1}"
+                funneled_request = apply_funnel_to_tool_request(turn.tool_call, funnel)
                 record = self.tool_registry.execute(
-                    request=turn.tool_call,
+                    request=funneled_request,
                     context=context,
                     call_id=call_id,
                 )

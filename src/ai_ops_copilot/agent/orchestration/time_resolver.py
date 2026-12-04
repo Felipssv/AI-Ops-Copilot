@@ -30,8 +30,15 @@ _DATE_RANGE_ISO_RE = re.compile(
     r"(\d{4}-\d{2}-\d{2})\s*(?:a|ate|até|e)\s*(\d{4}-\d{2}-\d{2})",
     re.IGNORECASE,
 )
+_SINGLE_DATE_BR_RE = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b")
+_SINGLE_DATE_ISO_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+
 _HOUR_RANGE_RE = re.compile(
-    r"(?:das|de|entre)\s+(\d{1,2})\s*(?:h|horas?)?\s*(?:as|às|a|ate|até|e|-)\s*(\d{1,2})\s*(?:h|horas?)?",
+    r"(?:das|de|entre)\s+(\d{1,2})\s*(?:h|horas?|:00)?\s*(?:as|às|a|ate|até|e|-)\s*(\d{1,2})\s*(?:h|horas?|:00)?",
+    re.IGNORECASE,
+)
+_SINGLE_HOUR_RE = re.compile(
+    r"(?:(?:às|as|na\s+hora|hora)\s*(\d{1,2})(?:\s*(?:h|horas?|:00))?\b|\b(\d{1,2})\s*(?:h|horas|:00)\b)",
     re.IGNORECASE,
 )
 
@@ -40,10 +47,12 @@ def resolve_time_expression(
     text: str,
     reference_dt: datetime | None = None,
 ) -> ResolvedTimeRange:
-    """Resolve expressões temporais relativas e intervalos explícitos de data/hora."""
+    """Resolve expressões temporais relativas, intervalos e datas/horas pontuais."""
     now = reference_dt or datetime.now()
     today = now.date()
-    lowered = " ".join(text.strip().lower().split())
+    # Analisa apenas a pergunta principal antes de tags injetadas '[Continuação...'
+    clean_text = text.split("[Continuação")[0].split("[Filtro")[0]
+    lowered = " ".join(clean_text.strip().lower().split())
 
     start_date: str | None = None
     end_date: str | None = None
@@ -53,6 +62,8 @@ def resolve_time_expression(
 
     br_match = _DATE_RANGE_BR_RE.search(lowered)
     iso_match = _DATE_RANGE_ISO_RE.search(lowered)
+    single_br = _SINGLE_DATE_BR_RE.search(lowered)
+    single_iso = _SINGLE_DATE_ISO_RE.search(lowered)
 
     if br_match:
         d1 = datetime.strptime(br_match.group(1), "%d/%m/%Y").date()
@@ -64,6 +75,14 @@ def resolve_time_expression(
         d2 = datetime.strptime(iso_match.group(2), "%Y-%m-%d").date()
         start_date, end_date = min(d1, d2).isoformat(), max(d1, d2).isoformat()
         matched.append(iso_match.group(0))
+    elif single_br:
+        d1 = datetime.strptime(single_br.group(1), "%d/%m/%Y").date()
+        start_date = end_date = d1.isoformat()
+        matched.append(single_br.group(0))
+    elif single_iso:
+        d1 = datetime.strptime(single_iso.group(1), "%Y-%m-%d").date()
+        start_date = end_date = d1.isoformat()
+        matched.append(single_iso.group(0))
     elif "anteontem" in lowered:
         target = today - timedelta(days=2)
         start_date = end_date = target.isoformat()
@@ -99,12 +118,20 @@ def resolve_time_expression(
         end_date = f"{prev_year}-12-31"
         matched.append("ano passado")
 
-    hour_match = _HOUR_RANGE_RE.search(lowered)
-    if hour_match:
-        h1, h2 = int(hour_match.group(1)), int(hour_match.group(2))
+    hour_range_match = _HOUR_RANGE_RE.search(lowered)
+    if hour_range_match:
+        h1, h2 = int(hour_range_match.group(1)), int(hour_range_match.group(2))
         if 0 <= h1 <= 23 and 0 <= h2 <= 23:
             start_hour, end_hour = min(h1, h2), max(h1, h2)
-            matched.append(hour_match.group(0))
+            matched.append(hour_range_match.group(0))
+    else:
+        single_hour_match = _SINGLE_HOUR_RE.search(lowered)
+        if single_hour_match:
+            raw_h = single_hour_match.group(1) or single_hour_match.group(2)
+            h_val = int(raw_h)
+            if 0 <= h_val <= 23:
+                start_hour = end_hour = h_val
+                matched.append(single_hour_match.group(0).strip())
 
     return ResolvedTimeRange(
         start_date=start_date,
