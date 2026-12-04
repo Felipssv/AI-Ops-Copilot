@@ -31,6 +31,8 @@ Toda a base conceitual, contratos da API, modelo de dados e regras de negócio f
   Definição formal de atraso ($T_{\text{real}} > T_{\text{prometido}} + 5$), esquema completo do dataset, atributos derivados, prevenção de *data leakage*, regras de validação, especificação do gerador sintético e esquema físico PostgreSQL.
 - [**Experimentos de ML e Parametrização (`docs/ml_experiments.md`)**](docs/ml_experiments.md)  
   Critério de seleção (`PR-AUC (Val)`), catálogo de 6 algoritmos + *baseline*, parâmetros fixos vs. variáveis, estudo multi-seed e ajustes do agente local.
+- [**Catálogo de Métricas, Filtros, Formatos e Avaliação do Agente (`docs/agent_evaluation.md`)**](docs/agent_evaluation.md)  
+  Métricas analíticas e de ML, dimensões filtráveis, formatos temporais do `Time Resolver`, funil multi-métrica (`QueryFunnel`) e projeções enxutas (`Result Slicer`).
 
 ---
 
