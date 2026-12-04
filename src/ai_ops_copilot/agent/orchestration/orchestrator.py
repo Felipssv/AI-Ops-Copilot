@@ -12,7 +12,14 @@ from ai_ops_copilot.agent.prompts import build_agent_system_prompt
 from ai_ops_copilot.agent.runtime import LLMProvider
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.agent.validation import validate_final_turn
-from ai_ops_copilot.domain.agent import AgentResponse, ChatMessage, ToolCallRecord
+from ai_ops_copilot.domain.agent import (
+    AgentResponse,
+    ChatMessage,
+    EvidenceItem,
+    EvidenceType,
+    LLMTurnResponse,
+    ToolCallRecord,
+)
 from ai_ops_copilot.domain.exceptions import DomainError
 
 
@@ -55,7 +62,18 @@ class AgentOrchestrator:
         resolved_question = resolve_question_context(question, history)
         funnel = build_query_funnel(resolved_question)
         prompt_question = resolved_question
-        if funnel.time_range.has_filter or funnel.dimension_filters or len(funnel.requested_metrics) > 1:
+        if funnel.schema_warning:
+            prompt_question = (
+                f"{resolved_question} "
+                f"[ALERTA DE ESCOPO/SCHEMA: {funnel.schema_warning} "
+                "NÃO chame nenhuma ferramenta! Retorne action='final_answer' explicando essa limitação e preencha 'limitations'.]"
+            )
+        elif funnel.is_prediction_intent:
+            prompt_question = (
+                f"{resolved_question} "
+                "[Intenção detectada: predição de risco de pedido -> chame obrigatoriamente a ferramenta 'predict_delay_risk'!]"
+            )
+        elif funnel.time_range.has_filter or funnel.dimension_filters or len(funnel.requested_metrics) > 1:
             prompt_question = (
                 f"{resolved_question} "
                 f"[Funil detectado: tempo={funnel.time_range.model_dump(exclude_none=True)}, "
@@ -93,11 +111,29 @@ class AgentOrchestrator:
 
                 call_id = f"call_{len(tool_calls) + 1}"
                 funneled_request = apply_funnel_to_tool_request(turn.tool_call, funnel)
-                record = self.tool_registry.execute(
-                    request=funneled_request,
-                    context=context,
-                    call_id=call_id,
-                )
+                try:
+                    record = self.tool_registry.execute(
+                        request=funneled_request,
+                        context=context,
+                        call_id=call_id,
+                    )
+                except DomainError as exc:
+                    if exc.code == "INVALID_TOOL_ARGUMENTS":
+                        messages.append(
+                            {"role": "assistant", "content": turn.model_dump_json()}
+                        )
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"Erro de validação nos argumentos da ferramenta '{turn.tool_call.tool_name}': "
+                                    f"{json.dumps(exc.details, ensure_ascii=False)}. "
+                                    "Corrija os argumentos ou, se a coluna/valor não existir no schema, retorne 'final_answer' com 'limitations'."
+                                ),
+                            }
+                        )
+                        continue
+                    raise
                 tool_calls.append(record)
 
                 focused_result = slice_tool_result_for_llm(record, resolved_question)
@@ -116,6 +152,8 @@ class AgentOrchestrator:
                 )
                 continue
 
+            if tool_calls:
+                turn = self._normalize_evidence_references(turn, tool_calls)
             validate_final_turn(turn, tool_calls)
             duration_ms = int((time.perf_counter() - start) * 1000)
             return AgentResponse(
@@ -143,3 +181,45 @@ class AgentOrchestrator:
             model_name=self.llm_provider.model_name,
             total_duration_ms=duration_ms,
         )
+
+    @staticmethod
+    def _normalize_evidence_references(
+        turn: LLMTurnResponse,
+        tool_calls: list[ToolCallRecord],
+    ) -> LLMTurnResponse:
+        """Vincula evidências ao call_id real quando uma ferramenta já foi executada na rodada."""
+        valid_ids = {tc.call_id for tc in tool_calls}
+        by_tool_name = {tc.tool_name.value: tc.call_id for tc in tool_calls}
+        last_call_id = tool_calls[-1].call_id
+
+        if not turn.evidence and turn.answer:
+            return turn.model_copy(
+                update={
+                    "evidence": [
+                        EvidenceItem(
+                            type=EvidenceType.FACT,
+                            statement=turn.answer,
+                            result_reference=last_call_id,
+                        )
+                    ]
+                }
+            )
+
+        normalized_items: list[EvidenceItem] = []
+        has_any_valid_ref = False
+        for item in turn.evidence:
+            ref = item.result_reference
+            if ref in by_tool_name:
+                ref = by_tool_name[ref]
+            elif item.type == EvidenceType.FACT and (ref is None or ref not in valid_ids):
+                ref = last_call_id
+            if ref in valid_ids:
+                has_any_valid_ref = True
+            normalized_items.append(item.model_copy(update={"result_reference": ref}))
+
+        if not has_any_valid_ref and normalized_items:
+            normalized_items[0] = normalized_items[0].model_copy(
+                update={"result_reference": last_call_id}
+            )
+
+        return turn.model_copy(update={"evidence": normalized_items})
