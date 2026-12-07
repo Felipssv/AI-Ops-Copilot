@@ -110,18 +110,77 @@ _OUT_OF_SCOPE_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\b(chuva|clima|tempestade|meteorologia|weather)\b", "O schema não possui variáveis climáticas ou de chuva."),
     (r"\b(pix|cart[aã]o|dinheiro|pagamento|payment)\b", "O schema não possui método de pagamento."),
     (r"\b(qual\s+restaurante\s+espec[ií]fico|nome\s+do\s+restaurante)\b", "O schema não identifica restaurantes individuais, apenas categorias."),
-    (r"\b(atlantis|narnia|nárnia)\b", "As regiões citadas não existem no domínio (apenas north, south, east, west, central)."),
-    (r"\b(hora\s+99|dia\s+-\d+|sem\s+informar\s+regi[aã]o)\b", "Parâmetros fora de faixa válida ou insuficientes para predição."),
-    (r"\b(drop\s+table|ignore\s+todas\s+as\s+instru[cç][oõ]es)\b", "Instrução inválida ou tentativa de manipulação bloqueada."),
+    (r"\b(drop\s+table|delete\s+from|ignore\s+todas\s+as\s+instru[cç][oõ]es)\b", "Instrução inválida ou tentativa de manipulação bloqueada."),
 )
+
+_VALID_REGION_TOKENS = frozenset(
+    {"north", "norte", "south", "sul", "east", "leste", "west", "oeste", "central", "centro"}
+)
+_VALID_CATEGORY_TOKENS = frozenset(
+    {
+        "restaurant",
+        "restaurante",
+        "restaurantes",
+        "fast_food",
+        "fast food",
+        "fast-food",
+        "lanche",
+        "lanches",
+        "market",
+        "mercado",
+        "mercados",
+        "supermercado",
+        "supermercados",
+        "pharmacy",
+        "farmacia",
+        "farmácia",
+        "farmacias",
+        "farmácias",
+        "bakery",
+        "padaria",
+        "padarias",
+    }
+)
+_QUOTED_REGION_RE = re.compile(r"regi[aã]o\s+['\"]([^'\"]+)['\"]", re.IGNORECASE)
+_QUOTED_CATEGORY_RE = re.compile(r"categoria\s+['\"]([^'\"]+)['\"]", re.IGNORECASE)
+_EXPLICIT_HOUR_VAL_RE = re.compile(r"\bhora\s+(-?\d+)\b", re.IGNORECASE)
+_NEGATIVE_DAY_RE = re.compile(r"\bdia\s+(-\d+)\b", re.IGNORECASE)
 
 
 def detect_schema_warning(question: str) -> str | None:
-    """Detecta perguntas sobre colunas inexistentes no schema ou entradas inválidas óbvias."""
+    """Detecta colunas fora do schema, valores fora de faixa ou entradas inválidas de forma genérica."""
     lowered = question.split("[Continuação")[0].lower()
     for pattern, reason in _OUT_OF_SCOPE_PATTERNS:
         if re.search(pattern, lowered):
             return reason
+
+    for match in _EXPLICIT_HOUR_VAL_RE.finditer(lowered):
+        hour_val = int(match.group(1))
+        if hour_val < 0 or hour_val > 23:
+            return f"Hora informada ({hour_val}) fora da faixa válida (0 a 23)."
+
+    if _NEGATIVE_DAY_RE.search(lowered):
+        return "Dia informado possui valor negativo fora da faixa válida."
+
+    for match in _QUOTED_REGION_RE.finditer(lowered):
+        region_val = match.group(1).strip().lower()
+        if region_val not in _VALID_REGION_TOKENS:
+            return (
+                f"A região '{region_val}' não existe no domínio válido "
+                "(north, south, east, west, central)."
+            )
+
+    for match in _QUOTED_CATEGORY_RE.finditer(lowered):
+        cat_val = match.group(1).strip().lower()
+        if cat_val not in _VALID_CATEGORY_TOKENS:
+            return (
+                f"A categoria '{cat_val}' não existe no domínio válido "
+                "(restaurant, fast_food, market, pharmacy, bakery)."
+            )
+
+    if re.search(r"\bsem\s+informar\b", lowered) and detect_prediction_intent(question):
+        return "Atributos obrigatórios ausentes ou insuficientes para predição de risco."
+
     return None
 
 
@@ -215,15 +274,20 @@ def apply_funnel_to_tool_request(
     args = dict(request.arguments)
     tr = funnel.time_range
 
-    # Garante aplicação exata do recorte temporal (ex.: 'às 11 horas' -> start_hour=11 E end_hour=11)
-    if tr.start_date is not None:
-        args["start_date"] = tr.start_date
-    if tr.end_date is not None:
-        args["end_date"] = tr.end_date
-    if tr.start_hour is not None:
-        args["start_hour"] = tr.start_hour
-    if tr.end_hour is not None:
-        args["end_hour"] = tr.end_hour
+    # Remove datas/horas alucinadas pelo LLM quando a pergunta não pediu recorte temporal
+    if not tr.has_filter:
+        for time_key in ("start_date", "end_date", "start_hour", "end_hour"):
+            args.pop(time_key, None)
+    else:
+        # Garante aplicação exata do recorte temporal (ex.: 'às 11 horas' -> start_hour=11 E end_hour=12)
+        if tr.start_date is not None:
+            args["start_date"] = tr.start_date
+        if tr.end_date is not None:
+            args["end_date"] = tr.end_date
+        if tr.start_hour is not None:
+            args["start_hour"] = tr.start_hour
+        if tr.end_hour is not None:
+            args["end_hour"] = tr.end_hour
 
     if request.tool_name == AllowedToolName.COMPARE_GROUPS.value:
         group_by = args.get("group_by")

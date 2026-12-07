@@ -93,21 +93,18 @@ def test_ca_agent_01_blocks_forbidden_tool() -> None:
 
 def test_ca_agent_02_rejects_unreferenced_fact() -> None:
     ctx = _build_context()
-    mock_llm = MockLLMProvider(
-        responses=[
-            LLMTurnResponse(
-                action="final_answer",
-                answer="A taxa de atraso foi de 99%.",
-                evidence=[
-                    EvidenceItem(
-                        type=EvidenceType.FACT,
-                        statement="A taxa foi 99%.",
-                        result_reference="call_inexistente",
-                    )
-                ],
+    bad_turn = LLMTurnResponse(
+        action="final_answer",
+        answer="A taxa de atraso foi de 99%.",
+        evidence=[
+            EvidenceItem(
+                type=EvidenceType.FACT,
+                statement="A taxa foi 99%.",
+                result_reference="call_inexistente",
             )
-        ]
+        ],
     )
+    mock_llm = MockLLMProvider(responses=[bad_turn, bad_turn])
     orchestrator = AgentOrchestrator(llm_provider=mock_llm, tool_registry=ToolRegistry())
 
     with pytest.raises(DomainError) as exc_info:
@@ -418,3 +415,78 @@ def test_predict_alias_normalization_and_invalid_args_recovery() -> None:
     assert resp.status == "completed"
     assert len(resp.tool_calls) == 0
     assert len(resp.limitations) == 1
+
+
+def test_agent_recovers_from_premature_final_answer_and_generic_schema_checks() -> None:
+    df = generate_synthetic_orders_df(
+        SyntheticDatasetConfig(number_of_orders=250, random_seed=42)
+    )
+    train_res = run_training_experiment(df, dataset_id="ds_rec", random_seed=42)
+    ctx = AgentExecutionContext(
+        dataset_id="ds_rec",
+        orders_df=df,
+        model_pipeline=train_res.best_pipeline,
+        experiment_report=train_res.report,
+    )
+
+    # 1. Autocorreção quando o LLM tenta final_answer com call_1 sem ter chamado ferramenta antes
+    mock_llm = MockLLMProvider(
+        responses=[
+            LLMTurnResponse(
+                action="final_answer",
+                answer="O modelo vencedor teve Recall alto.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.FACT,
+                        statement="get_model_evaluation {}",
+                        result_reference="call_1",
+                    )
+                ],
+            ),
+            LLMTurnResponse(
+                action="call_tool",
+                tool_call=ToolCallRequest(
+                    tool_name="get_model_evaluation", arguments={}
+                ),
+            ),
+            LLMTurnResponse(
+                action="final_answer",
+                answer=f"O modelo vencedor foi {train_res.report.selected_model_name}.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.FACT,
+                        statement="Métricas recuperadas da avaliação do experimento.",
+                        result_reference="call_1",
+                    )
+                ],
+            ),
+        ]
+    )
+    orchestrator = AgentOrchestrator(llm_provider=mock_llm, tool_registry=ToolRegistry())
+    resp = orchestrator.run("Qual foi o Recall do modelo vencedor?", ctx)
+
+    assert resp.status == "completed"
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].tool_name == AllowedToolName.GET_MODEL_EVALUATION
+
+    # 2. Validações genéricas de domínio e faixa numérica (sem dependência de frases do benchmark)
+    assert build_query_funnel("Preveja para a hora 35 do dia 2").schema_warning is not None
+    assert build_query_funnel("Preveja para a hora 12 do dia -2").schema_warning is not None
+    assert build_query_funnel("Compare a região 'marte' com 'venus'").schema_warning is not None
+    assert build_query_funnel("Compare a categoria 'eletronicos'").schema_warning is not None
+    assert build_query_funnel("Compare a região 'central' na hora 14").schema_warning is None
+
+    # 3. Remoção de datas alucinadas quando a pergunta não pediu recorte temporal
+    no_time_funnel = build_query_funnel("Qual categoria de pedido tem a maior taxa de atraso?")
+    hallucinated_req = ToolCallRequest(
+        tool_name="compare_groups",
+        arguments={
+            "group_by": "order_category",
+            "metric": "late_rate",
+            "start_date": "2023-01-01",
+            "end_date": "2023-12-31",
+        },
+    )
+    sanitized_req = apply_funnel_to_tool_request(hallucinated_req, no_time_funnel)
+    assert "start_date" not in sanitized_req.arguments
+    assert "end_date" not in sanitized_req.arguments

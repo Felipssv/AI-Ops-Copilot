@@ -32,11 +32,13 @@ class AgentOrchestrator:
         tool_registry: ToolRegistry,
         max_tool_calls: int = 3,
         max_history_messages: int = 6,
+        max_evidence_retries: int = 1,
     ) -> None:
         self.llm_provider = llm_provider
         self.tool_registry = tool_registry
         self.max_tool_calls = max_tool_calls
         self.max_history_messages = max_history_messages
+        self.max_evidence_retries = max_evidence_retries
 
     def run(
         self,
@@ -84,8 +86,9 @@ class AgentOrchestrator:
         )
 
         tool_calls: list[ToolCallRecord] = []
+        evidence_retries = 0
 
-        for _ in range(self.max_tool_calls + 1):
+        for _ in range(self.max_tool_calls + self.max_evidence_retries + 1):
             turn = self.llm_provider.generate_turn(messages)
 
             if turn.action == "call_tool":
@@ -154,7 +157,33 @@ class AgentOrchestrator:
 
             if tool_calls:
                 turn = self._normalize_evidence_references(turn, tool_calls)
-            validate_final_turn(turn, tool_calls)
+            try:
+                validate_final_turn(turn, tool_calls)
+            except DomainError as exc:
+                if (
+                    exc.code == "INVALID_AGENT_EVIDENCE"
+                    and not tool_calls
+                    and evidence_retries < self.max_evidence_retries
+                ):
+                    evidence_retries += 1
+                    messages.append(
+                        {"role": "assistant", "content": turn.model_dump_json()}
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Erro de protocolo: você retornou 'final_answer' citando fatos "
+                                "com 'result_reference', mas nenhuma ferramenta foi executada ainda. "
+                                "Para consultar métricas operacionais, previsões ou avaliação do modelo de ML, "
+                                "retorne action='call_tool' com a ferramenta adequada. "
+                                "Caso a pergunta esteja fora do escopo ou incompleta, retorne 'final_answer' "
+                                "usando apenas evidence do tipo 'limitation' (sem 'fact')."
+                            ),
+                        }
+                    )
+                    continue
+                raise
             duration_ms = int((time.perf_counter() - start) * 1000)
             return AgentResponse(
                 run_id=resolved_run_id,

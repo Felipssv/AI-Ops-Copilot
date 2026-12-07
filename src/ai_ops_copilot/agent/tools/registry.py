@@ -168,7 +168,11 @@ class ToolRegistry:
         return [
             {
                 "name": AllowedToolName.GET_OVERVIEW.value,
-                "description": "Métricas globais do dataset (total_orders, late_rate, avg_order_value, tempos médios).",
+                "description": (
+                    "Métricas agregadas globais do dataset (total_orders, late_rate, avg_order_value, "
+                    "tempos médios reais e estimados). Use para indicadores gerais ou comparação entre "
+                    "métricas globais sem dimensão de agrupamento."
+                ),
                 "arguments": {
                     "start_date": "YYYY-MM-DD (opcional)",
                     "end_date": "YYYY-MM-DD (opcional)",
@@ -178,7 +182,10 @@ class ToolRegistry:
             },
             {
                 "name": AllowedToolName.COMPARE_GROUPS.value,
-                "description": "Compara grupos ordenados por uma dimensão e uma métrica.",
+                "description": (
+                    "Compara grupos segmentados por uma dimensão (region, order_category, hour_of_day, "
+                    "day_of_week, is_weekend). Use SOMENTE quando houver agrupamento por uma dessas dimensões."
+                ),
                 "arguments": {
                     "group_by": "region | order_category | hour_of_day | day_of_week | is_weekend (obrigatório)",
                     "metric": "late_rate | order_count | avg_delivery_minutes | avg_prep_minutes | avg_order_value | avg_delay_minutes",
@@ -192,22 +199,30 @@ class ToolRegistry:
             },
             {
                 "name": AllowedToolName.PREDICT_DELAY_RISK.value,
-                "description": "Prevê risco de atraso de 1 pedido usando o modelo de ML ativo.",
+                "description": (
+                    "Prevê risco de atraso de 1 pedido no modelo de ML ativo. "
+                    "Envie valores puros sem texto extra: hour_of_day (0..23), day_of_week (0=seg..6=dom), "
+                    "region (north|south|east|west|central), order_category (restaurant|fast_food|market|pharmacy|bakery), "
+                    "order_value (>0), estimated_prep_minutes (1..180), estimated_delivery_minutes (1..180)."
+                ),
                 "arguments": {
                     "features": {
-                        "hour_of_day": "0..23",
-                        "day_of_week": "0=segunda .. 5=sábado, 6=domingo",
-                        "region": "north | south | east | west | central",
-                        "order_category": "restaurant | fast_food | market | pharmacy | bakery",
-                        "order_value": "float > 0",
-                        "estimated_prep_minutes": "int 1..180",
-                        "estimated_delivery_minutes": "int 1..180",
+                        "hour_of_day": 19,
+                        "day_of_week": 5,
+                        "region": "central",
+                        "order_category": "restaurant",
+                        "order_value": 120.0,
+                        "estimated_prep_minutes": 25,
+                        "estimated_delivery_minutes": 25,
                     }
                 },
             },
             {
                 "name": AllowedToolName.GET_MODEL_EVALUATION.value,
-                "description": "Retorna o modelo de ML vencedor e suas métricas de avaliação vs baseline.",
+                "description": (
+                    "Retorna o modelo de ML vencedor e suas métricas de avaliação no conjunto de teste "
+                    "(PR-AUC, F1-score, Precision, Recall, ROC-AUC) vs baseline."
+                ),
                 "arguments": {},
             },
         ]
