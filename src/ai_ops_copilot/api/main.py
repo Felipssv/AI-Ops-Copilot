@@ -1,5 +1,7 @@
+from datetime import datetime, timezone
 import os
 from pathlib import Path
+import threading
 from typing import Any
 from uuid import uuid4
 
@@ -44,8 +46,16 @@ from ai_ops_copilot.domain.exceptions import (
 )
 from ai_ops_copilot.domain.ml import DelayPredictionResponse, ExperimentReport
 from ai_ops_copilot.domain.orders import OrderPredictionFeatures
-from ai_ops_copilot.evaluation.benchmarks import AgentBenchmarkRunner, BenchmarkReport
-from ai_ops_copilot.evaluation.datasets import BENCHMARK_QUESTIONS, BenchmarkCategory
+from ai_ops_copilot.evaluation.benchmarks import (
+    AgentBenchmarkRunner,
+    BenchmarkQuestionResult,
+    BenchmarkReport,
+)
+from ai_ops_copilot.evaluation.datasets import (
+    BENCHMARK_QUESTIONS,
+    BenchmarkCategory,
+    BenchmarkQuestion,
+)
 from ai_ops_copilot.ml.artifacts import load_model_pipeline, save_model_pipeline
 from ai_ops_copilot.ml.inference import predict_order_delay_risk
 from ai_ops_copilot.ml.training import run_training_experiment
@@ -74,8 +84,22 @@ class BenchmarkRequest(BaseModel):
     limit_per_category: int | None = None
 
 
+class BenchmarkJobStatus(BaseModel):
+    job_id: str
+    dataset_id: str
+    status: str
+    total: int = Field(ge=0)
+    completed: int = Field(ge=0)
+    passed_so_far: int = Field(ge=0)
+    current_question_id: str | None = None
+    started_at: str
+    finished_at: str | None = None
+    report: BenchmarkReport | None = None
+    error: str | None = None
+
+
 def _map_domain_error_status(exc: DomainError) -> int:
-    if isinstance(exc, DatasetNotFoundError):
+    if isinstance(exc, DatasetNotFoundError) or exc.code.endswith("_NOT_FOUND"):
         return 404
     if isinstance(exc, LLMUnavailableError):
         return 503
@@ -106,6 +130,8 @@ def create_app(
         timeout_seconds=float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "60")),
     )
     app.state.tool_registry = ToolRegistry()
+    app.state.benchmark_jobs: dict[str, dict[str, Any]] = {}
+    app.state.benchmark_jobs_lock = threading.Lock()
 
     def get_store() -> Any:
         if app.state.store is None:
@@ -318,10 +344,9 @@ def create_app(
     def list_agent_runs() -> list[dict[str, Any]]:
         return get_store().list_agent_runs()
 
-    @app.post("/api/v1/benchmarks/agent", response_model=BenchmarkReport)
-    def run_agent_benchmark(req: BenchmarkRequest) -> BenchmarkReport:
+    def _build_benchmark_context(dataset_id: str) -> AgentExecutionContext:
         db = get_store()
-        valid_df = load_validated_df(req.dataset_id)
+        valid_df = load_validated_df(dataset_id)
         model_meta = db.get_active_model()
         pipeline = (
             load_model_pipeline(model_meta["artifact_path"]) if model_meta else None
@@ -329,26 +354,35 @@ def create_app(
         exp_report = (
             db.get_experiment(model_meta["experiment_id"]) if model_meta else None
         )
-
-        ctx = AgentExecutionContext(
-            dataset_id=req.dataset_id,
+        return AgentExecutionContext(
+            dataset_id=dataset_id,
             orders_df=valid_df,
             model_pipeline=pipeline,
             model_id=model_meta["model_id"] if model_meta else "active_model",
             model_version=model_meta["model_version"] if model_meta else "1.0.0",
             experiment_report=exp_report,
         )
+
+    def _select_benchmark_questions(
+        limit_per_category: int | None,
+    ) -> tuple[BenchmarkQuestion, ...]:
+        if limit_per_category is not None and limit_per_category > 0:
+            limited: list[BenchmarkQuestion] = []
+            for cat in BenchmarkCategory:
+                cat_qs = [q for q in BENCHMARK_QUESTIONS if q.category == cat]
+                limited.extend(cat_qs[:limit_per_category])
+            return tuple(limited)
+        return BENCHMARK_QUESTIONS
+
+    @app.post("/api/v1/benchmarks/agent", response_model=BenchmarkReport)
+    def run_agent_benchmark(req: BenchmarkRequest) -> BenchmarkReport:
+        db = get_store()
+        ctx = _build_benchmark_context(req.dataset_id)
         orchestrator = AgentOrchestrator(
             llm_provider=app.state.llm_provider,
             tool_registry=app.state.tool_registry,
         )
-        selected_questions = BENCHMARK_QUESTIONS
-        if req.limit_per_category is not None and req.limit_per_category > 0:
-            limited = []
-            for cat in BenchmarkCategory:
-                cat_qs = [q for q in BENCHMARK_QUESTIONS if q.category == cat]
-                limited.extend(cat_qs[: req.limit_per_category])
-            selected_questions = tuple(limited)
+        selected_questions = _select_benchmark_questions(req.limit_per_category)
 
         runner = AgentBenchmarkRunner(orchestrator)
         report = runner.run(ctx, questions=selected_questions)
@@ -361,6 +395,102 @@ def create_app(
             report_payload=report.model_dump(),
         )
         return report
+
+    @app.post(
+        "/api/v1/benchmarks/agent/jobs",
+        status_code=202,
+        response_model=BenchmarkJobStatus,
+    )
+    def start_agent_benchmark_job(req: BenchmarkRequest) -> BenchmarkJobStatus:
+        db = get_store()
+        ctx = _build_benchmark_context(req.dataset_id)
+        selected_questions = _select_benchmark_questions(req.limit_per_category)
+
+        job_id = f"bjob_{uuid4().hex[:12]}"
+        started_at = datetime.now(timezone.utc).isoformat()
+        initial_state: dict[str, Any] = {
+            "job_id": job_id,
+            "dataset_id": req.dataset_id,
+            "status": "running",
+            "total": len(selected_questions),
+            "completed": 0,
+            "passed_so_far": 0,
+            "current_question_id": None,
+            "started_at": started_at,
+            "finished_at": None,
+            "report": None,
+            "error": None,
+        }
+        with app.state.benchmark_jobs_lock:
+            app.state.benchmark_jobs[job_id] = initial_state
+
+        def _on_progress(
+            completed: int,
+            _total: int,
+            q_result: BenchmarkQuestionResult,
+        ) -> None:
+            with app.state.benchmark_jobs_lock:
+                job = app.state.benchmark_jobs[job_id]
+                job["completed"] = completed
+                job["current_question_id"] = q_result.question_id
+                if q_result.passed:
+                    job["passed_so_far"] += 1
+
+        def _worker() -> None:
+            try:
+                orchestrator = AgentOrchestrator(
+                    llm_provider=app.state.llm_provider,
+                    tool_registry=app.state.tool_registry,
+                )
+                runner = AgentBenchmarkRunner(orchestrator)
+                report = runner.run(
+                    ctx,
+                    questions=selected_questions,
+                    on_progress=_on_progress,
+                )
+                db.save_benchmark_run(
+                    benchmark_id=report.benchmark_id,
+                    dataset_id=report.dataset_id,
+                    model_name=report.model_name,
+                    total_questions=report.total_questions,
+                    passed_questions=report.passed_questions,
+                    report_payload=report.model_dump(),
+                )
+                with app.state.benchmark_jobs_lock:
+                    job = app.state.benchmark_jobs[job_id]
+                    job["status"] = "completed"
+                    job["report"] = report
+                    job["finished_at"] = datetime.now(timezone.utc).isoformat()
+            except Exception as exc:
+                with app.state.benchmark_jobs_lock:
+                    job = app.state.benchmark_jobs[job_id]
+                    job["status"] = "failed"
+                    job["error"] = str(exc)
+                    job["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+        worker = threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"benchmark-{job_id}",
+        )
+        worker.start()
+
+        return BenchmarkJobStatus(**initial_state)
+
+    @app.get(
+        "/api/v1/benchmarks/agent/jobs/{job_id}",
+        response_model=BenchmarkJobStatus,
+    )
+    def get_agent_benchmark_job(job_id: str) -> BenchmarkJobStatus:
+        with app.state.benchmark_jobs_lock:
+            job = app.state.benchmark_jobs.get(job_id)
+            if job is None:
+                raise DomainError(
+                    code="BENCHMARK_JOB_NOT_FOUND",
+                    message=f"Job de benchmark '{job_id}' não encontrado.",
+                )
+            snapshot = dict(job)
+        return BenchmarkJobStatus(**snapshot)
 
     return app
 

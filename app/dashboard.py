@@ -422,6 +422,57 @@ with tab_agent:
                 )
             st.rerun()
 
+def _render_benchmark_report(bench: dict[str, Any]) -> None:
+    b1, b2, b3 = st.columns(3)
+    b1.metric("Aprovação Global", f"{bench['pass_rate'] * 100:.1f}%")
+    b2.metric("Latência Média", f"{bench['avg_duration_ms']:.1f} ms")
+    b3.metric("Latência P95", f"{bench['p95_duration_ms']:.1f} ms")
+    st.dataframe(
+        pd.DataFrame.from_dict(bench["by_category"], orient="index"),
+        width="stretch",
+    )
+    with st.expander("Detalhes por Pergunta (Ferramentas Usadas e Erros)"):
+        st.dataframe(pd.DataFrame(bench["results"]), width="stretch")
+
+
+@st.fragment(run_every=10)
+def _poll_benchmark_job(base_url: str, job_id: str) -> None:
+    job = _request("GET", base_url, f"/benchmarks/agent/jobs/{job_id}", timeout=15.0)
+    if not isinstance(job, dict):
+        st.session_state["active_benchmark_job_id"] = None
+        st.rerun()
+        return
+
+    status = job.get("status")
+    total = max(int(job.get("total", 1)), 1)
+    completed = int(job.get("completed", 0))
+    passed_so_far = int(job.get("passed_so_far", 0))
+    current_q = job.get("current_question_id")
+
+    if status == "running":
+        ratio = min(completed / total, 1.0)
+        suffix = f" | Última concluída: {current_q}" if current_q else ""
+        st.progress(
+            ratio,
+            text=f"Executando benchmark ({completed}/{total}) — Aprovadas até agora: {passed_so_far}/{completed}{suffix}",
+        )
+        st.caption(
+            "O benchmark está rodando em segundo plano no FastAPI. "
+            "O progresso é atualizado automaticamente a cada 10 segundos sem risco de timeout."
+        )
+    elif status == "completed":
+        st.session_state["last_benchmark_report"] = job.get("report")
+        st.session_state["last_benchmark_error"] = None
+        st.session_state["active_benchmark_job_id"] = None
+        st.rerun()
+    else:
+        st.session_state["last_benchmark_error"] = job.get(
+            "error", "Falha desconhecida durante a execução do benchmark."
+        )
+        st.session_state["active_benchmark_job_id"] = None
+        st.rerun()
+
+
 with tab_bench:
     if not selected_dataset:
         st.info("Selecione um dataset validado para executar o benchmark.")
@@ -432,20 +483,27 @@ with tab_bench:
             horizontal=True,
         )
         limit = 1 if "Rápido" in bench_mode else None
-        if st.button("Executar Benchmark"):
-            with st.spinner("Executando benchmark no Ollama local (pode levar alguns minutos na suíte completa)..."):
-                bench = _request(
-                    "POST",
-                    api_url,
-                    "/benchmarks/agent",
-                    timeout=600.0,
-                    json={"dataset_id": selected_dataset, "limit_per_category": limit},
-                )
-            if isinstance(bench, dict):
-                b1, b2, b3 = st.columns(3)
-                b1.metric("Aprovação Global", f"{bench['pass_rate'] * 100:.1f}%")
-                b2.metric("Latência Média", f"{bench['avg_duration_ms']:.1f} ms")
-                b3.metric("Latência P95", f"{bench['p95_duration_ms']:.1f} ms")
-                st.dataframe(pd.DataFrame.from_dict(bench["by_category"], orient="index"))
-                with st.expander("Detalhes por Pergunta (Ferramentas Usadas e Erros)"):
-                    st.dataframe(pd.DataFrame(bench["results"]), use_container_width=True)
+        active_job_id = st.session_state.get("active_benchmark_job_id")
+
+        if st.button("Executar Benchmark", disabled=bool(active_job_id)):
+            started = _request(
+                "POST",
+                api_url,
+                "/benchmarks/agent/jobs",
+                timeout=30.0,
+                json={"dataset_id": selected_dataset, "limit_per_category": limit},
+            )
+            if isinstance(started, dict) and started.get("job_id"):
+                st.session_state["active_benchmark_job_id"] = started["job_id"]
+                st.session_state["last_benchmark_error"] = None
+                st.rerun()
+
+        if active_job_id:
+            _poll_benchmark_job(api_url, active_job_id)
+
+        if st.session_state.get("last_benchmark_error"):
+            st.error(f"Erro no benchmark: {st.session_state['last_benchmark_error']}")
+
+        last_report = st.session_state.get("last_benchmark_report")
+        if isinstance(last_report, dict):
+            _render_benchmark_report(last_report)

@@ -1,4 +1,5 @@
 from pathlib import Path
+import time
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -212,3 +213,149 @@ def test_full_api_end_to_end_flow(tmp_path: Path) -> None:
     assert chat_resp.status_code == 200
     assert chat_resp.json()["status"] == "completed"
     assert len(chat_resp.json()["tool_calls"]) == 1
+
+
+def test_async_benchmark_job_lifecycle(tmp_path: Path) -> None:
+    store = _InMemoryStore()
+    mock_llm = MockLLMProvider(
+        responses=[
+            LLMTurnResponse(
+                action="call_tool",
+                tool_call=ToolCallRequest(tool_name="get_overview", arguments={}),
+            ),
+            LLMTurnResponse(
+                action="final_answer",
+                answer="Visão geral calculada.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.FACT,
+                        statement="Métricas obtidas.",
+                        result_reference="call_1",
+                    )
+                ],
+            ),
+            LLMTurnResponse(
+                action="call_tool",
+                tool_call=ToolCallRequest(
+                    tool_name="compare_groups",
+                    arguments={"group_by": "region", "metric": "late_rate"},
+                ),
+            ),
+            LLMTurnResponse(
+                action="final_answer",
+                answer="Comparação concluída.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.FACT,
+                        statement="Regiões comparadas.",
+                        result_reference="call_1",
+                    )
+                ],
+            ),
+            LLMTurnResponse(
+                action="call_tool",
+                tool_call=ToolCallRequest(
+                    tool_name="predict_delay_risk",
+                    arguments={
+                        "features": {
+                            "hour_of_day": 19,
+                            "day_of_week": 5,
+                            "region": "central",
+                            "order_category": "restaurant",
+                            "order_value": 120.0,
+                            "estimated_prep_minutes": 25,
+                            "estimated_delivery_minutes": 25,
+                        }
+                    },
+                ),
+            ),
+            LLMTurnResponse(
+                action="final_answer",
+                answer="Risco previsto.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.FACT,
+                        statement="Probabilidade calculada.",
+                        result_reference="call_1",
+                    )
+                ],
+            ),
+            LLMTurnResponse(
+                action="final_answer",
+                answer="Não temos dados sobre esse tema.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.LIMITATION,
+                        statement="Fora do escopo.",
+                    )
+                ],
+                limitations=["Atributo ausente no schema."],
+            ),
+            LLMTurnResponse(
+                action="final_answer",
+                answer="Pergunta ambígua.",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.LIMITATION,
+                        statement="Entrada ambígua.",
+                    )
+                ],
+                limitations=["Pergunta ambígua."],
+            ),
+        ]
+    )
+    app = create_app(
+        store=store,
+        llm_provider=mock_llm,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+    )
+    client = TestClient(app)
+
+    # Job inexistente retorna 404
+    missing = client.get("/api/v1/benchmarks/agent/jobs/bjob_inexistente")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "BENCHMARK_JOB_NOT_FOUND"
+
+    # Preparar dataset validado + modelo treinado
+    gen_resp = client.post(
+        "/api/v1/datasets/generate",
+        json={"number_of_orders": 200, "random_seed": 42},
+    )
+    dataset_id = gen_resp.json()["dataset_id"]
+    assert client.post(f"/api/v1/datasets/{dataset_id}/validate").status_code == 200
+    assert (
+        client.post(
+            "/api/v1/ml/experiments",
+            json={"dataset_id": dataset_id, "random_seed": 42},
+        ).status_code
+        == 201
+    )
+
+    # Iniciar job assíncrono (1 pergunta por categoria = 5 perguntas)
+    start_resp = client.post(
+        "/api/v1/benchmarks/agent/jobs",
+        json={"dataset_id": dataset_id, "limit_per_category": 1},
+    )
+    assert start_resp.status_code == 202
+    job_data = start_resp.json()
+    job_id = job_data["job_id"]
+    assert job_data["total"] == 5
+
+    # Polling até completar
+    final_job: dict[str, Any] = job_data
+    for _ in range(50):
+        poll_resp = client.get(f"/api/v1/benchmarks/agent/jobs/{job_id}")
+        assert poll_resp.status_code == 200
+        final_job = poll_resp.json()
+        if final_job["status"] != "running":
+            break
+        time.sleep(0.05)
+
+    assert final_job["status"] == "completed"
+    assert final_job["completed"] == 5
+    assert final_job["passed_so_far"] == 5
+    assert final_job["report"] is not None
+    assert final_job["report"]["total_questions"] == 5
+    assert final_job["report"]["pass_rate"] == 1.0
+    assert len(store.benchmarks) == 1

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from uuid import uuid4
 
 import numpy as np
@@ -59,12 +60,17 @@ class AgentBenchmarkRunner:
         context: AgentExecutionContext,
         questions: tuple[BenchmarkQuestion, ...] = BENCHMARK_QUESTIONS,
         benchmark_id: str | None = None,
+        on_progress: Callable[[int, int, BenchmarkQuestionResult], None] | None = None,
     ) -> BenchmarkReport:
         resolved_id = benchmark_id or f"bench_{uuid4().hex[:12]}"
         results: list[BenchmarkQuestionResult] = []
+        total_target = len(questions)
 
-        for q in questions:
-            results.append(self._evaluate_question(q, context))
+        for idx, q in enumerate(questions, start=1):
+            q_result = self._evaluate_question(q, context)
+            results.append(q_result)
+            if on_progress is not None:
+                on_progress(idx, total_target, q_result)
 
         total_q = len(results)
         passed_q = sum(1 for r in results if r.passed)

@@ -164,10 +164,19 @@ def test_ca_bench_02_runner_produces_category_metrics() -> None:
     orchestrator = AgentOrchestrator(llm_provider=mock_llm, tool_registry=ToolRegistry())
     runner = AgentBenchmarkRunner(orchestrator)
 
-    report = runner.run(ctx)
+    progress_events: list[tuple[int, int, str]] = []
+    report = runner.run(
+        ctx,
+        on_progress=lambda completed, total, res: progress_events.append(
+            (completed, total, res.question_id)
+        ),
+    )
 
     assert report.total_questions == 30
     assert report.passed_questions == 30
     assert report.pass_rate == 1.0
     assert len(report.by_category) == 5
     assert report.p95_duration_ms >= 0.0
+    assert len(progress_events) == 30
+    assert progress_events[0][0] == 1 and progress_events[0][1] == 30
+    assert progress_events[-1][0] == 30 and progress_events[-1][1] == 30
