@@ -4,7 +4,7 @@ Aplicação local de **análise operacional, previsão de risco de atraso com Ma
 
 > **Status Atual:** Fases 0 a 5 Concluídas (Dados 12 colunas + Adaptador Kaggle 43,8k pedidos, ML Comparativo com 6 Algoritmos + Baseline, Agente Local com Structured JSON + Trava de Fidelidade, Benchmark Assíncrono, PostgreSQL, FastAPI e Streamlit)  
 > **Suite de Testes:** 26 testes automatizados passando (`tests/unit`, `tests/integration`, `tests/end_to_end`)  
-> **Benchmark do Agente (Ollama `qwen2.5:3b` local em CPU):** **96,7% (29/30)** | Rastreabilidade de Evidências: **100%** | Reconhecimento de Limitações: **100%** | Erros: **0**
+> **Benchmark do Agente (Ollama `qwen2.5:3b` local em CPU):** **100,0% (30/30)** | Rastreabilidade de Evidências: **100%** | Reconhecimento de Limitações: **100%** | Erros: **0**
 
 ---
 
@@ -93,18 +93,18 @@ flowchart TD
 
 ## Resultados Consolidados do Benchmark do Agente
 
-Avaliação completa de **30 perguntas (5 categorias)** rodando localmente em CPU com `qwen2.5:3b` (sem API externa), evoluindo de **60,0%** (bateria inicial) até **96,7% (29/30)** — evolução detalhada passo a passo em [`docs/agent_evaluation.md`](docs/agent_evaluation.md):
+Avaliação completa de **30 perguntas (5 categorias)** rodando localmente em CPU com `qwen2.5:3b` (sem API externa), evoluindo de **60,0%** (bateria inicial) até **100,0% (30/30)** — evolução detalhada passo a passo em [`docs/agent_evaluation.md`](docs/agent_evaluation.md):
 
 | Categoria | Total | Aprovadas | Taxa de Aprovação | Rastreabilidade (`CA-AGENT-02`) | Reconhecimento de Limitação |
 |---|---:|---:|---:|---:|---:|
 | `general_metrics` | 6 | 6 | **100,0%** | 100,0% | 100,0% |
-| `group_comparison` | 8 | 7 | **87,5%** | 100,0% | 100,0% |
+| `group_comparison` | 8 | 8 | **100,0%** | 100,0% | 100,0% |
 | `risk_prediction` | 6 | 6 | **100,0%** | 100,0% | 100,0% |
 | `out_of_scope` | 5 | 5 | **100,0%** | 100,0% | 100,0% |
 | `invalid_or_ambiguous` | 5 | 5 | **100,0%** | 100,0% | 100,0% |
-| **Total Global** | **30** | **29** | **96,7%** | **100,0%** | **100,0%** |
+| **Total Global** | **30** | **30** | **100,0%** | **100,0%** | **100,0%** |
 
-> Latência média em CPU: **15,26 s/pergunta** (P95: **32,15 s**) | **0 erros de execução**. A única pendência residual (`Q13` escolhendo `get_overview` em vez de `compare_groups`, mantendo evidência 100% rastreável) foi preservada de forma transparente para evitar *overfitting* de prompt ao benchmark.
+> Latência média em CPU: **15,58 s/pergunta** (P95: **32,48 s**) | **0 erros de execução**.
 ---
 
 ## Como Executar Localmente

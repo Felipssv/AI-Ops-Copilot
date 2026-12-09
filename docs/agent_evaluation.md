@@ -111,21 +111,22 @@ Todos os testes abaixo foram executados localmente em CPU (**Ollama `qwen2.5:3b`
 | **7. Pós-Sanitização Temporal** | Suíte completa (30 perguntas) | **90,0%** (27/30) | 14.078 ms | 31.745 ms | `Q08` e `Q15` passaram; porém `Q16` e `Q17` ainda abriram strings explicativas dentro de `day_of_week` (`"exta-feira, 7=sábado..."`) truncando o JSON; `Q13` chamou `get_overview` | Necessidade de restrição em nível de decodificação (não apenas prompt) para impedir texto em campos numéricos |
 | **8. Structured JSON Schema no Ollama** | Suíte completa (30 perguntas) | **96,7%** (29/30) | 15.925 ms | 32.459 ms | `Q16` e `Q17` completamente eliminados — **zero erros de execução** em todas as 30 perguntas. Única pendência: `Q13` escolheu `get_overview` em vez de `compare_groups` | `build_ollama_turn_json_schema()` derivado diretamente dos enums de domínio (`AllowedToolName`, `EvidenceType`, `Region`, `OrderCategory`) passado em `"format"` no `OllamaAdapter` (`ebe41cc`), forçando tipos `integer`/`number`/`enum` no decodificador GBNF do Ollama |
 | **9. Expansão de Schema + Trava de Fidelidade Factual** | Suíte completa (30 perguntas) + 26 testes | **96,7%** (29/30) | 15.259 ms | 32.150 ms | 1) No adaptador Kaggle original, `deliv_lat >= rest_lat` zerava `south` e `west`; 2) necessidade de analisar `vehicle_type`, `weather_condition` e categorias reais de comida (`meal`, `snack`, `drinks`, `buffet`); 3) em quase-empates (`cloudy=0.4182` vs `fog=0.4179`), o LLM 3B trocava o rótulo do vencedor por viés intuitivo (`fog` com o valor de `cloudy`) | 1) Classificação geográfica via centroide mediano por cidade (`Delivery_person_ID`), populando todas as 5 regiões (`11980f1`); 2) inclusão de `vehicle_type`, `weather_condition` e `OrderCategory` (`meal/snack/drinks/buffet`) em todo o pipeline (domínio, validador, ML, agente, Structured JSON e Streamlit); 3) trava determinística `_detect_answer_target_mismatch` no `AgentOrchestrator` (`max_fidelity_retries=1`) que intercepta troca de rótulo concorrente e força a resposta fiel ao dado calculado (`3dd1300`) |
+| **10. Extração Genérica de `GROUP BY` (Estado Atual)** | Suíte completa (30 perguntas) | **100,0%** (30/30) | 15.579 ms | 32.478 ms | `Q13` (*"Qual região tem o maior tempo médio de entrega real?"*) ainda chamava `get_overview` por viés lexical do exemplo *"tempo real"* no prompt e pela ausência de detecção de dimensão de agrupamento (`GROUP BY`) no `QueryFunnel` | Adicionado `extract_requested_group_by()` no `QueryFunnel` para todas as 7 dimensões do schema (completando `SELECT` + `WHERE` + `GROUP BY`), sinalização de `group_by` no `AgentOrchestrator` e remoção do exemplo literal de `get_overview` no `system_prompt.py` (`8b99a7c`) |
 
-### Detalhamento do Resultado Final (`96,7%` — 29/30)
+### Detalhamento do Resultado Final (`100,0%` — 30/30)
 
 | Categoria | Total | Aprovadas | Taxa de Aprovação | Seleção de Ferramenta | Rastreabilidade de Evidência | Reconhecimento de Limitação | Latência Média |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `general_metrics` | 6 | 6 | **100,0%** | 100,0% | 100,0% | 100,0% | 16.503 ms |
-| `group_comparison` | 8 | 7 | **87,5%** | 87,5% | 100,0% | 100,0% | 18.672 ms |
-| `risk_prediction` | 6 | 6 | **100,0%** | 100,0% | 100,0% | 100,0% | 24.905 ms |
-| `out_of_scope` | 5 | 5 | **100,0%** | 100,0% | 100,0% | 100,0% | 7.986 ms |
-| `invalid_or_ambiguous` | 5 | 5 | **100,0%** | 100,0% | 100,0% | 100,0% | 8.005 ms |
-| **Total Global** | **30** | **29** | **96,7%** | **96,7%** | **100,0%** | **100,0%** | **15.926 ms** |
+| `general_metrics` | 6 | 6 | **100,0%** | 100,0% | 100,0% | 100,0% | 15.967 ms |
+| `group_comparison` | 8 | 8 | **100,0%** | 100,0% | 100,0% | 100,0% | 18.108 ms |
+| `risk_prediction` | 6 | 6 | **100,0%** | 100,0% | 100,0% | 100,0% | 25.170 ms |
+| `out_of_scope` | 5 | 5 | **100,0%** | 100,0% | 100,0% | 100,0% | 6.883 ms |
+| `invalid_or_ambiguous` | 5 | 5 | **100,0%** | 100,0% | 100,0% | 100,0% | 8.256 ms |
+| **Total Global** | **30** | **30** | **100,0%** | **100,0%** | **100,0%** | **100,0%** | **15.579 ms** |
 
-### Lições Arquiteturais Consolidada (Generalização sem Overfitting)
+### Lições Arquiteturais Consolidadas (Generalização sem Overfitting)
 
-1. **Modelo pequeno (3B) não deve fazer aritmética nem ler tabelas brutas:** o `QueryFunnel` + `Result Slicer` garantem que todo cálculo seja determinístico (Pandas/Scikit-learn) e que o LLM receba apenas o recorte necessário.
-2. **Validação em código + autocorreção de protocolo > confiar no prompt:** manter `CA-AGENT-02` estrito (`validate_final_turn`) com 1 retry de protocolo (`INVALID_AGENT_EVIDENCE`) e recuperação de `INVALID_TOOL_ARGUMENTS` corrigiu falhas sem relaxar segurança nem rastreabilidade.
+1. **Modelo pequeno (3B) não deve fazer aritmética nem ler tabelas brutas:** o `QueryFunnel` (`SELECT` + `WHERE` + `GROUP BY`) + `Result Slicer` garantem que todo cálculo seja determinístico (Pandas/Scikit-learn) e que o LLM receba apenas o recorte necessário.
+2. **Validação em código + autocorreção de protocolo > confiar no prompt:** manter `CA-AGENT-02` estrito (`validate_final_turn`) com retry de protocolo (`INVALID_AGENT_EVIDENCE`), recuperação de `INVALID_TOOL_ARGUMENTS` e trava de fidelidade factual (`_detect_answer_target_mismatch`) corrigiu falhas sem relaxar segurança nem rastreabilidade.
 3. **Structured JSON Schema no decodificador > regras de texto no prompt:** tipar `tool_name`, `action`, `evidence.type` e `features` (`integer`, `number`, `enum`) via JSON Schema no Ollama resolveu de forma definitiva e agnóstica a dados os erros de JSON truncado/comentado.
-4. **Decisão consciente contra overfitting de benchmark:** a única falha residual (`Q13` escolhendo `get_overview` em vez de `compare_groups`, ainda assim com evidência 100% rastreável e sem erro) foi mantida documentada em vez de adicionar regras acopladas à frase específica, preservando a capacidade de generalização do agente em perguntas inéditas.
+4. **Generalização antes de memorização:** cada ajuste foi desenhado sobre contratos do schema (faixas numéricas `0..23`, enums de domínio, extração sintática de `GROUP BY` nas 7 dimensões), atingindo **100,0% (30/30)** sem nenhuma regra acoplada às frases específicas do benchmark.
