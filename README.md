@@ -1,5 +1,7 @@
 # AI Ops Copilot
 
+> 🇺🇸 [Read in English](docs-en/README.md)
+
 Aplicação local de **análise operacional, previsão de risco de atraso com Machine Learning e agente analítico com LLM local** para operações fictícias de delivery.
 
 > **Status Atual:** Fases 0 a 5 Concluídas (Dados 12 colunas + Adaptador Kaggle 43,8k pedidos, ML Comparativo com 6 Algoritmos + Baseline, Agente Local com Structured JSON + Trava de Fidelidade, Benchmark Assíncrono, PostgreSQL, FastAPI e Streamlit)  
