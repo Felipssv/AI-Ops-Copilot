@@ -54,8 +54,10 @@ A tabela abaixo especifica todas as colunas obrigatórias do dataset bruto de pe
 |---|---|---|---|---|---|---|
 | `order_id` | `string` | `str` / `object` | Único no dataset (ex.: `"ORD-000001"`) | Sim | **Não** (Identificador) | Identificador único fictício do pedido. |
 | `created_at` | `datetime` | `datetime64[ns]` | ISO-8601 (`YYYY-MM-DD HH:MM:SS`) | Sim | **Indireto** (Extrair hora/dia) | Timestamp de criação do pedido. Define o instante $t_0$ da predição. |
-| `region` | `category` | `str` / `category` | `{"north", "south", "east", "west", "central"}` | Sim | **Sim** (Feature categórica) | Região geográfica fictícia de entrega. |
-| `order_category` | `category` | `str` / `category` | `{"restaurant", "fast_food", "market", "pharmacy", "bakery"}` | Sim | **Sim** (Feature categórica) | Categoria do estabelecimento. |
+| `region` | `category` | `str` / `category` | `{"north", "south", "east", "west", "central"}` | Sim | **Sim** (Feature categórica) | Região geográfica de entrega (no adaptador Kaggle, derivada do quadrante cardinal em relação ao centroide mediano da cidade). |
+| `order_category` | `category` | `str` / `category` | `{"meal", "snack", "drinks", "buffet"}` | Sim | **Sim** (Feature categórica) | Categoria do pedido de comida (`Type_of_order` no dataset Kaggle). |
+| `vehicle_type` | `category` | `str` / `category` | `{"motorcycle", "scooter", "electric_scooter", "bicycle"}` | Sim | **Sim** (Feature categórica) | Tipo de veículo utilizado na entrega (`Type_of_vehicle`). |
+| `weather_condition` | `category` | `str` / `category` | `{"sunny", "cloudy", "windy", "fog", "stormy", "sandstorms"}` | Sim | **Sim** (Feature categórica) | Condição climática registrada no momento do pedido (`Weatherconditions`). |
 | `order_value` | `decimal` | `float64` | $> 0.0$ (ex.: `10.00` a `500.00`) | Sim | **Sim** (Feature numérica) | Valor monetário total do pedido (em moeda fictícia). |
 | `estimated_prep_minutes` | `integer` | `int64` | Inteiro $\in [1, 180]$ | Sim | **Sim** (Feature numérica) | Tempo estimado de preparo informado na criação do pedido (minutos). |
 | `estimated_delivery_minutes` | `integer` | `int64` | Inteiro $\in [1, 180]$ | Sim | **Sim** (Feature numérica) | Tempo estimado de entrega informado na criação do pedido (minutos). |
@@ -91,7 +93,7 @@ A partir das colunas brutas, os módulos `data` e `ml.preprocessing` derivam atr
 
 | Conjunto | Variáveis | Regra de Segurança |
 |---|---|---|
-| **Features de Entrada Permitidas ($X$)** | `hour_of_day`, `day_of_week`, `is_weekend`, `region`, `order_category`, `order_value`, `estimated_prep_minutes`, `estimated_delivery_minutes` | Validadas pelo contrato `OrderPredictionFeatures` no treino e na inferência. |
+| **Features de Entrada Permitidas ($X$)** | `hour_of_day`, `day_of_week`, `is_weekend`, `region`, `order_category`, `vehicle_type`, `weather_condition`, `order_value`, `estimated_prep_minutes`, `estimated_delivery_minutes` | Validadas pelo contrato `OrderPredictionFeatures` no treino e na inferência. |
 | **Variável-Alvo ($y$)** | `is_late` | Usada exclusivamente como vetor de rótulos supervisionados no treino e avaliação. |
 | **Colunas Bloqueadas em ML (Pós-Evento / Identificação)** | `order_id`, `created_at` (bruto), `actual_prep_minutes`, `actual_delivery_minutes`, `actual_total_minutes`, `delay_minutes` | Descartadas explicitamente antes do `ColumnTransformer`. Testes unitários verificam que a presença ou ausência de colunas `actual_*` não altera a predição. |
 
@@ -108,7 +110,7 @@ Quando um dataset é submetido à validação (`POST /api/v1/datasets/{dataset_i
 
 ### 5.1. Nível 1 — Validação Estrutural de Arquivo (Bloqueante)
 - O arquivo deve existir, não estar vazio e ser decodificável em UTF-8.
-- Todas as 10 colunas obrigatórias do esquema bruto devem estar presentes no cabeçalho.
+- Todas as 12 colunas obrigatórias do esquema bruto devem estar presentes no cabeçalho.
 - Se falhar neste nível, a validação retorna erro estrutural (`INVALID_FILE_FORMAT`) e o dataset recebe status `FAILED`.
 
 ### 5.2. Nível 2 — Validação de Registros e Domínio (Por Linha)
@@ -119,7 +121,7 @@ Um registro individual é classificado como **inválido** (`invalid_records`) se
 | `missing_values` | Qualquer coluna obrigatória | Valor `null`, `NaN` ou string vazia. |
 | `duplicate_order_id` | `order_id` | `order_id` repetido dentro do mesmo dataset. |
 | `invalid_datetime` | `created_at` | String que não pode ser convertida para `datetime`. |
-| `unknown_category` | `region`, `order_category` | Valor fora do conjunto de categorias válidas documentadas. |
+| `unknown_category` | `region`, `order_category`, `vehicle_type`, `weather_condition` | Valor fora do conjunto de categorias válidas documentadas. |
 | `out_of_range` | `order_value`, `*_minutes` | `order_value <= 0`, tempos estimados $\notin [1, 180]$ ou tempos reais $\notin [1, 360]$. |
 | `inconsistent_late_flag` | `is_late` | Valor de `is_late` divergente da fórmula oficial $T_{\text{real}} > T_{\text{prometido}} + \tau$. |
 
@@ -150,7 +152,8 @@ Para que o classificador de ML e as ferramentas analíticas do agente encontrem 
    - Concentração maior de pedidos nas janelas de pico de **almoço (11h–14h)** e **jantar (18h–22h)**, além de maior volume às sextas, sábados e domingos.
 2. **Distribuição Regional (`region`) e de Categoria (`order_category`):**
    - Regiões (`north`, `south`, `east`, `west`, `central`) possuem distâncias médias distintas que afetam `estimated_delivery_minutes` e a variância do trânsito.
-   - Categorias (`restaurant`, `fast_food`, `market`, `pharmacy`, `bakery`) possuem perfis distintos de `order_value` e `estimated_prep_minutes` (ex.: `restaurant` e `market` têm maior tempo de preparo/separação que `pharmacy` ou `bakery`).
+   - Categorias (`meal`, `snack`, `drinks`, `buffet`) possuem perfis distintos de `order_value` e `estimated_prep_minutes` (ex.: `meal` e `buffet` têm maior tempo de preparo que `snack` ou `drinks`).
+   - Tipo de veículo (`motorcycle`, `scooter`, `electric_scooter`, `bicycle`) e condição climática (`sunny`, `cloudy`, `windy`, `fog`, `stormy`, `sandstorms`) aplicam deslocamentos realistas ao tempo de entrega.
 3. **Formação dos Tempos Reais (`actual_prep_minutes` e `actual_delivery_minutes`):**
    - Os tempos reais partem dos tempos estimados somados a desvios estocásticos influenciados por:
      - **Sobrecarga de horário de pico** (especialmente 12h–13h e 19h–21h);
