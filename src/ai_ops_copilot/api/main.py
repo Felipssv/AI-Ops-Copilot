@@ -127,11 +127,17 @@ def create_app(
     app.state.llm_provider = llm_provider or OllamaAdapter(
         model_name=os.getenv("OLLAMA_MODEL_NAME", "qwen2.5:3b"),
         base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
-        timeout_seconds=float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "60")),
+        timeout_seconds=float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120")),
+        num_ctx=int(os.getenv("OLLAMA_NUM_CTX", "4096")),
+        num_predict=int(os.getenv("OLLAMA_NUM_PREDICT", "512")),
+        keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
     )
     app.state.tool_registry = ToolRegistry()
     app.state.benchmark_jobs: dict[str, dict[str, Any]] = {}
     app.state.benchmark_jobs_lock = threading.Lock()
+    app.state.validated_df_cache: dict[tuple[str, str], Any] = {}
+    app.state.model_pipeline_cache: dict[str, Any] = {}
+    app.state.cache_lock = threading.Lock()
 
     def get_store() -> Any:
         if app.state.store is None:
@@ -145,8 +151,26 @@ def create_app(
             raise DatasetNotValidatedError(
                 dataset_id, reason=f"Status atual: {ds['validation_status']}"
             )
+        cache_key = (dataset_id, str(ds.get("file_hash") or ds["file_path"]))
+        with app.state.cache_lock:
+            cached_df = app.state.validated_df_cache.get(cache_key)
+        if cached_df is not None:
+            return cached_df
         raw_df = load_orders_csv(ds["file_path"])
-        return validate_orders_dataframe(raw_df, dataset_id=dataset_id).valid_df
+        valid_df = validate_orders_dataframe(raw_df, dataset_id=dataset_id).valid_df
+        with app.state.cache_lock:
+            app.state.validated_df_cache[cache_key] = valid_df
+        return valid_df
+
+    def load_cached_pipeline(artifact_path: str):
+        with app.state.cache_lock:
+            cached = app.state.model_pipeline_cache.get(artifact_path)
+        if cached is not None:
+            return cached
+        pipeline = load_model_pipeline(artifact_path)
+        with app.state.cache_lock:
+            app.state.model_pipeline_cache[artifact_path] = pipeline
+        return pipeline
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
@@ -294,7 +318,7 @@ def create_app(
                 code="MODEL_NOT_AVAILABLE",
                 message="Nenhum modelo treinado disponível para inferência.",
             )
-        pipeline = load_model_pipeline(model_meta["artifact_path"])
+        pipeline = load_cached_pipeline(model_meta["artifact_path"])
         return predict_order_delay_risk(
             pipeline=pipeline,
             features=req.features,
@@ -318,7 +342,7 @@ def create_app(
             db.get_model(req.model_id) if req.model_id else db.get_active_model()
         )
         pipeline = (
-            load_model_pipeline(model_meta["artifact_path"]) if model_meta else None
+            load_cached_pipeline(model_meta["artifact_path"]) if model_meta else None
         )
         exp_report = (
             db.get_experiment(model_meta["experiment_id"]) if model_meta else None
@@ -349,7 +373,7 @@ def create_app(
         valid_df = load_validated_df(dataset_id)
         model_meta = db.get_active_model()
         pipeline = (
-            load_model_pipeline(model_meta["artifact_path"]) if model_meta else None
+            load_cached_pipeline(model_meta["artifact_path"]) if model_meta else None
         )
         exp_report = (
             db.get_experiment(model_meta["experiment_id"]) if model_meta else None
