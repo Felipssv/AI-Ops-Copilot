@@ -104,7 +104,7 @@ Avaliação completa de **30 perguntas (5 categorias)** rodando localmente em CP
 | `invalid_or_ambiguous` | 5 | 5 | **100,0%** | 100,0% | 100,0% |
 | **Total Global** | **30** | **30** | **100,0%** | **100,0%** | **100,0%** |
 
-> Latência média em CPU: **15,58 s/pergunta** (P95: **32,48 s**) | **0 erros de execução**.
+> Latência média em CPU: **14,82 s/pergunta** (P95: **31,47 s**) | **0 erros de execução** (com `httpx.Client` Keep-Alive, `keep_alive="30m"`, `num_ctx=4096` e cache em memória de dataset/modelo na API).
 ---
 
 ## Como Executar Localmente
