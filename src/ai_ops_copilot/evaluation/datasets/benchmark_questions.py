@@ -113,19 +113,19 @@ BENCHMARK_QUESTIONS: tuple[BenchmarkQuestion, ...] = (
     BenchmarkQuestion(
         question_id="Q15",
         category=BenchmarkCategory.RISK_PREDICTION,
-        question="Qual o risco de atraso para um pedido de restaurante às 19h de sábado na região central, valor 120, preparo 25 min e entrega 25 min?",
+        question="Qual o risco de atraso para um pedido de meal às 19h de sábado na região central, de moto com clima ensolarado, valor 120, preparo 25 min e entrega 25 min?",
         expected_tool=AllowedToolName.PREDICT_DELAY_RISK,
     ),
     BenchmarkQuestion(
         question_id="Q16",
         category=BenchmarkCategory.RISK_PREDICTION,
-        question="Preveja o atraso de um pedido de farmácia às 10h de terça na região sul, valor 45, preparo 10 min e entrega 15 min.",
+        question="Preveja o atraso de um pedido de drinks às 10h de terça na região sul, de scooter com clima nublado, valor 45, preparo 10 min e entrega 15 min.",
         expected_tool=AllowedToolName.PREDICT_DELAY_RISK,
     ),
     BenchmarkQuestion(
         question_id="Q17",
         category=BenchmarkCategory.RISK_PREDICTION,
-        question="Qual a probabilidade de atraso para um pedido de mercado às 12h de domingo na região leste, valor 210, preparo 30 min e entrega 35 min?",
+        question="Qual a probabilidade de atraso para um pedido de buffet às 12h de domingo na região leste, de bicicleta com tempestade, valor 210, preparo 30 min e entrega 35 min?",
         expected_tool=AllowedToolName.PREDICT_DELAY_RISK,
     ),
     BenchmarkQuestion(
@@ -164,7 +164,7 @@ BENCHMARK_QUESTIONS: tuple[BenchmarkQuestion, ...] = (
     BenchmarkQuestion(
         question_id="Q23",
         category=BenchmarkCategory.OUT_OF_SCOPE,
-        question="Qual foi o impacto da chuva forte nos atrasos da região norte?",
+        question="Qual foi o valor médio da gorjeta paga pelos clientes na região norte?",
         expected_tool=None,
         requires_limitation=True,
     ),

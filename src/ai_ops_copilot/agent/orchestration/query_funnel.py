@@ -31,11 +31,26 @@ _REGION_ALIASES: tuple[tuple[str, str], ...] = (
 )
 
 _CATEGORY_ALIASES: tuple[tuple[str, str], ...] = (
-    (r"\b(fast[\s_-]?food|lanche|lanches)\b", "fast_food"),
-    (r"\b(restaurant|restaurantes?)\b", "restaurant"),
-    (r"\b(market|mercados?|supermercados?)\b", "market"),
-    (r"\b(pharmacy|farmacias?|farmácias?)\b", "pharmacy"),
-    (r"\b(bakery|padarias?)\b", "bakery"),
+    (r"\b(meal|refei[cç][aã]o|refei[cç][oõ]es|prato|pratos|comida)\b", "meal"),
+    (r"\b(snack|snacks|lanche|lanches|salgado|petisco)\b", "snack"),
+    (r"\b(drinks?|bebida|bebidas)\b", "drinks"),
+    (r"\b(buffet|rod[ií]zio)\b", "buffet"),
+)
+
+_VEHICLE_ALIASES: tuple[tuple[str, str], ...] = (
+    (r"\b(electric[\s_-]?scooter|scooter\s+el[eé]trica|patinete\s+el[eé]trico)\b", "electric_scooter"),
+    (r"\b(motorcycle|motocicleta|moto|motos)\b", "motorcycle"),
+    (r"\b(scooter|motoneta)\b", "scooter"),
+    (r"\b(bicycle|bicicleta|bike)\b", "bicycle"),
+)
+
+_WEATHER_ALIASES: tuple[tuple[str, str], ...] = (
+    (r"\b(sandstorms?|tempestade\s+de\s+areia)\b", "sandstorms"),
+    (r"\b(stormy|tempestade|chuvoso|chuva)\b", "stormy"),
+    (r"\b(sunny|ensolarado|sol)\b", "sunny"),
+    (r"\b(cloudy|nublado)\b", "cloudy"),
+    (r"\b(windy|ventoso|vento)\b", "windy"),
+    (r"\b(fog|neblina|nevoeiro)\b", "fog"),
 )
 
 _WEEKDAY_ALIASES: tuple[tuple[str, int], ...] = (
@@ -90,6 +105,18 @@ def extract_dimension_filters(question: str) -> dict[str, Any]:
     if len(matched_cats) == 1:
         filters["order_category"] = matched_cats[0]
 
+    matched_vehicles = [
+        val for pattern, val in _VEHICLE_ALIASES if re.search(pattern, lowered)
+    ]
+    if len(matched_vehicles) == 1:
+        filters["vehicle_type"] = matched_vehicles[0]
+
+    matched_weathers = [
+        val for pattern, val in _WEATHER_ALIASES if re.search(pattern, lowered)
+    ]
+    if len(matched_weathers) == 1:
+        filters["weather_condition"] = matched_weathers[0]
+
     matched_days = [
         val for pattern, val in _WEEKDAY_ALIASES if re.search(pattern, lowered)
     ]
@@ -107,9 +134,9 @@ def extract_dimension_filters(question: str) -> dict[str, Any]:
 _OUT_OF_SCOPE_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\b(entregador|entregadores|motorista|motoboy|driver)\b", "O schema não possui dados de entregadores/motoristas."),
     (r"\b(estrela|estrelas|nota\s+m[eé]dia|avalia[cç][aã]o\s+dos?\s+clientes?|review)\b", "O schema não possui notas ou avaliações de clientes."),
-    (r"\b(chuva|clima|tempestade|meteorologia|weather)\b", "O schema não possui variáveis climáticas ou de chuva."),
+    (r"\b(gorjeta|gorjetas|tip|tips)\b", "O schema não possui informações de gorjeta."),
     (r"\b(pix|cart[aã]o|dinheiro|pagamento|payment)\b", "O schema não possui método de pagamento."),
-    (r"\b(qual\s+restaurante\s+espec[ií]fico|nome\s+do\s+restaurante)\b", "O schema não identifica restaurantes individuais, apenas categorias."),
+    (r"\b(qual\s+restaurante\s+espec[ií]fico|nome\s+do\s+restaurante)\b", "O schema não identifica restaurantes individuais, apenas categorias de pedido."),
     (r"\b(drop\s+table|delete\s+from|ignore\s+todas\s+as\s+instru[cç][oõ]es)\b", "Instrução inválida ou tentativa de manipulação bloqueada."),
 )
 
@@ -118,27 +145,23 @@ _VALID_REGION_TOKENS = frozenset(
 )
 _VALID_CATEGORY_TOKENS = frozenset(
     {
-        "restaurant",
-        "restaurante",
-        "restaurantes",
-        "fast_food",
-        "fast food",
-        "fast-food",
+        "meal",
+        "refeicao",
+        "refeição",
+        "refeicoes",
+        "refeições",
+        "prato",
+        "comida",
+        "snack",
         "lanche",
         "lanches",
-        "market",
-        "mercado",
-        "mercados",
-        "supermercado",
-        "supermercados",
-        "pharmacy",
-        "farmacia",
-        "farmácia",
-        "farmacias",
-        "farmácias",
-        "bakery",
-        "padaria",
-        "padarias",
+        "drinks",
+        "drink",
+        "bebida",
+        "bebidas",
+        "buffet",
+        "rodizio",
+        "rodízio",
     }
 )
 _QUOTED_REGION_RE = re.compile(r"regi[aã]o\s+['\"]([^'\"]+)['\"]", re.IGNORECASE)
@@ -175,7 +198,7 @@ def detect_schema_warning(question: str) -> str | None:
         if cat_val not in _VALID_CATEGORY_TOKENS:
             return (
                 f"A categoria '{cat_val}' não existe no domínio válido "
-                "(restaurant, fast_food, market, pharmacy, bakery)."
+                "(meal, snack, drinks, buffet)."
             )
 
     if re.search(r"\bsem\s+informar\b", lowered) and detect_prediction_intent(question):
@@ -220,6 +243,10 @@ def extract_prediction_features(
         feats["region"] = dim_filters["region"]
     if "order_category" in dim_filters:
         feats["order_category"] = dim_filters["order_category"]
+    if "vehicle_type" in dim_filters:
+        feats["vehicle_type"] = dim_filters["vehicle_type"]
+    if "weather_condition" in dim_filters:
+        feats["weather_condition"] = dim_filters["weather_condition"]
 
     val_m = _VALUE_RE.search(lowered)
     if val_m:

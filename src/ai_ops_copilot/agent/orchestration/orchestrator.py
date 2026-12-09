@@ -1,5 +1,7 @@
 import json
+import re
 import time
+from typing import Any
 from uuid import uuid4
 
 from ai_ops_copilot.agent.orchestration.context_resolver import resolve_question_context
@@ -14,6 +16,7 @@ from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.agent.validation import validate_final_turn
 from ai_ops_copilot.domain.agent import (
     AgentResponse,
+    AllowedToolName,
     ChatMessage,
     EvidenceItem,
     EvidenceType,
@@ -21,6 +24,69 @@ from ai_ops_copilot.domain.agent import (
     ToolCallRecord,
 )
 from ai_ops_copilot.domain.exceptions import DomainError
+
+_GROUP_LABEL_ALIASES: dict[str, tuple[str, ...]] = {
+    "central": ("central", "centro"),
+    "north": ("north", "norte"),
+    "south": ("south", "sul"),
+    "east": ("east", "leste"),
+    "west": ("west", "oeste"),
+    "meal": ("meal", "refeição", "refeicao"),
+    "snack": ("snack", "lanche"),
+    "drinks": ("drinks", "drink", "bebida", "bebidas"),
+    "buffet": ("buffet",),
+    "motorcycle": ("motorcycle", "moto", "motocicleta"),
+    "scooter": ("scooter", "motoneta"),
+    "electric_scooter": ("electric_scooter", "scooter elétrica", "scooter eletrica", "patinete"),
+    "bicycle": ("bicycle", "bicicleta", "bike"),
+    "sunny": ("sunny", "ensolarado", "sol"),
+    "cloudy": ("cloudy", "nublado"),
+    "windy": ("windy", "ventoso", "vento"),
+    "fog": ("fog", "neblina", "nevoeiro"),
+    "stormy": ("stormy", "tempestade", "chuvoso", "chuva"),
+    "sandstorms": ("sandstorms", "tempestade de areia"),
+    "true": ("true", "fim de semana", "finais de semana"),
+    "false": ("false", "dias úteis", "dias uteis", "dia útil", "dia util"),
+}
+
+
+def _group_mentioned(text: str, group_value: str) -> bool:
+    key = str(group_value).strip().lower()
+    aliases = _GROUP_LABEL_ALIASES.get(key, (key,))
+    for alias in aliases:
+        if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text):
+            return True
+    return False
+
+
+def _detect_answer_target_mismatch(
+    answer: str,
+    sliced_compare: dict[str, Any],
+    full_results: list[dict[str, Any]],
+) -> str | None:
+    """Detecta troca de rótulo quando a resposta cita outro grupo concorrente no lugar de answer_target."""
+    target = sliced_compare.get("answer_target")
+    if not isinstance(target, dict) or "group" not in target:
+        return None
+
+    expected_group = str(target["group"])
+    expected_val = target.get("value")
+    lowered_answer = answer.lower()
+
+    if _group_mentioned(lowered_answer, expected_group):
+        return None
+
+    for item in full_results:
+        other_group = str(item.get("group", ""))
+        if other_group and other_group.lower() != expected_group.lower():
+            if _group_mentioned(lowered_answer, other_group):
+                return (
+                    f"Inconsistência factual detectada: segundo o cálculo determinístico em 'answer_target', "
+                    f"o grupo exato é '{expected_group}' (valor {expected_val}), e NÃO '{other_group}'. "
+                    f"Corrija 'answer' e 'evidence' citando EXATAMENTE o grupo '{expected_group}' "
+                    f"e o valor {expected_val}."
+                )
+    return None
 
 
 class AgentOrchestrator:
@@ -33,12 +99,14 @@ class AgentOrchestrator:
         max_tool_calls: int = 3,
         max_history_messages: int = 6,
         max_evidence_retries: int = 1,
+        max_fidelity_retries: int = 1,
     ) -> None:
         self.llm_provider = llm_provider
         self.tool_registry = tool_registry
         self.max_tool_calls = max_tool_calls
         self.max_history_messages = max_history_messages
         self.max_evidence_retries = max_evidence_retries
+        self.max_fidelity_retries = max_fidelity_retries
 
     def run(
         self,
@@ -87,8 +155,12 @@ class AgentOrchestrator:
 
         tool_calls: list[ToolCallRecord] = []
         evidence_retries = 0
+        fidelity_retries = 0
+        last_compare_check: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
 
-        for _ in range(self.max_tool_calls + self.max_evidence_retries + 1):
+        for _ in range(
+            self.max_tool_calls + self.max_evidence_retries + self.max_fidelity_retries + 1
+        ):
             turn = self.llm_provider.generate_turn(messages)
 
             if turn.action == "call_tool":
@@ -140,6 +212,12 @@ class AgentOrchestrator:
                 tool_calls.append(record)
 
                 focused_result = slice_tool_result_for_llm(record, resolved_question)
+                if (
+                    record.tool_name == AllowedToolName.COMPARE_GROUPS
+                    and isinstance(focused_result.get("answer_target"), dict)
+                    and isinstance(record.result.get("results"), list)
+                ):
+                    last_compare_check = (focused_result, record.result["results"])
                 messages.append(
                     {"role": "assistant", "content": turn.model_dump_json()}
                 )
@@ -184,6 +262,22 @@ class AgentOrchestrator:
                     )
                     continue
                 raise
+
+            if last_compare_check is not None and fidelity_retries < self.max_fidelity_retries:
+                sliced_cmp, full_cmp_results = last_compare_check
+                mismatch_msg = _detect_answer_target_mismatch(
+                    turn.answer or "",
+                    sliced_cmp,
+                    full_cmp_results,
+                )
+                if mismatch_msg is not None:
+                    fidelity_retries += 1
+                    messages.append(
+                        {"role": "assistant", "content": turn.model_dump_json()}
+                    )
+                    messages.append({"role": "user", "content": mismatch_msg})
+                    continue
+
             duration_ms = int((time.perf_counter() - start) * 1000)
             return AgentResponse(
                 run_id=resolved_run_id,

@@ -360,7 +360,9 @@ def test_predict_alias_normalization_and_invalid_args_recovery() -> None:
                 "hora": "19h",
                 "day_of_week": "sábado",
                 "region": "centro",
-                "categoria": "restaurante",
+                "categoria": "refeição",
+                "veiculo": "moto",
+                "clima": "ensolarado",
                 "valor": "R$ 120",
                 "prep_minutes": "25 min",
                 "delivery_minutes": "25 min",
@@ -372,14 +374,16 @@ def test_predict_alias_normalization_and_invalid_args_recovery() -> None:
     assert "risk_probability" in pred_rec.result
 
     # 1b. Verifica extração determinística completa da Q15 no QueryFunnel
-    q15 = "Qual o risco de atraso para um pedido de restaurante às 19h de sábado na região central, valor 120, preparo 25 min e entrega 25 min?"
+    q15 = "Qual o risco de atraso para um pedido de meal às 19h de sábado na região central, de moto com clima ensolarado, valor 120, preparo 25 min e entrega 25 min?"
     f15 = build_query_funnel(q15)
     assert f15.is_prediction_intent is True
     assert f15.prediction_features == {
         "hour_of_day": 19,
         "day_of_week": 5,
         "region": "central",
-        "order_category": "restaurant",
+        "order_category": "meal",
+        "vehicle_type": "motorcycle",
+        "weather_condition": "sunny",
         "order_value": 120.0,
         "estimated_prep_minutes": 25,
         "estimated_delivery_minutes": 25,
@@ -502,3 +506,63 @@ def test_agent_recovers_from_premature_final_answer_and_generic_schema_checks() 
     assert features_props["day_of_week"]["type"] == "integer"
     assert features_props["hour_of_day"]["type"] == "integer"
     assert features_props["order_value"]["type"] == "number"
+
+
+def test_agent_catches_and_corrects_answer_target_label_swap() -> None:
+    ctx = _build_context()
+    reg = ToolRegistry()
+    # Descobre quem realmente lidera weather_condition neste dataset sintético
+    rec = reg.execute(
+        ToolCallRequest(
+            tool_name="compare_groups",
+            arguments={"group_by": "weather_condition", "metric": "late_rate"},
+        ),
+        ctx,
+        call_id="probe",
+    )
+    winner = rec.result["results"][0]["group"]
+    runner_up = rec.result["results"][1]["group"]
+    winner_val = rec.result["results"][0]["value"]
+
+    mock_llm = MockLLMProvider(
+        responses=[
+            LLMTurnResponse(
+                action="call_tool",
+                tool_call=ToolCallRequest(
+                    tool_name="compare_groups",
+                    arguments={"group_by": "weather_condition", "metric": "late_rate"},
+                ),
+            ),
+            # Turno errado: LLM troca o rótulo do vencedor pelo 2º colocado
+            LLMTurnResponse(
+                action="final_answer",
+                answer=f"A condição climática com maior taxa de atraso é '{runner_up}' ({winner_val}).",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.FACT,
+                        statement=f"{runner_up} teve {winner_val}.",
+                        result_reference="call_1",
+                    )
+                ],
+            ),
+            # Turno corrigido após trava de fidelidade
+            LLMTurnResponse(
+                action="final_answer",
+                answer=f"A condição climática com maior taxa de atraso é '{winner}' ({winner_val}).",
+                evidence=[
+                    EvidenceItem(
+                        type=EvidenceType.FACT,
+                        statement=f"{winner} teve {winner_val}.",
+                        result_reference="call_1",
+                    )
+                ],
+            ),
+        ]
+    )
+    orchestrator = AgentOrchestrator(llm_provider=mock_llm, tool_registry=reg)
+    resp = orchestrator.run("Qual condição climática tem a maior taxa de atraso?", ctx)
+
+    assert resp.status == "completed"
+    assert winner in resp.answer
+    assert len(mock_llm.received_messages) == 3
+    assert "Inconsistência factual detectada" in mock_llm.received_messages[2][-1]["content"]

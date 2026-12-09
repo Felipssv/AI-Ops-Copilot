@@ -24,7 +24,15 @@ from ai_ops_copilot.domain.orders import OrderPredictionFeatures
 from ai_ops_copilot.ml.inference import predict_order_delay_risk
 
 _FILTERABLE_COLUMNS = frozenset(
-    {"region", "order_category", "is_weekend", "day_of_week", "hour_of_day"}
+    {
+        "region",
+        "order_category",
+        "vehicle_type",
+        "weather_condition",
+        "is_weekend",
+        "day_of_week",
+        "hour_of_day",
+    }
 )
 
 _PT_REGION_MAP = {
@@ -41,20 +49,63 @@ _PT_REGION_MAP = {
 }
 
 _PT_CATEGORY_MAP = {
-    "restaurante": "restaurant",
-    "restaurantes": "restaurant",
-    "restaurant": "restaurant",
-    "lanche": "fast_food",
-    "fast_food": "fast_food",
-    "fast food": "fast_food",
-    "mercado": "market",
-    "supermercado": "market",
-    "market": "market",
-    "farmacia": "pharmacy",
-    "farmácia": "pharmacy",
-    "pharmacy": "pharmacy",
-    "padaria": "bakery",
-    "bakery": "bakery",
+    "meal": "meal",
+    "refeicao": "meal",
+    "refeição": "meal",
+    "refeicoes": "meal",
+    "refeições": "meal",
+    "prato": "meal",
+    "comida": "meal",
+    "snack": "snack",
+    "lanche": "snack",
+    "lanches": "snack",
+    "salgado": "snack",
+    "petisco": "snack",
+    "drinks": "drinks",
+    "drink": "drinks",
+    "bebida": "drinks",
+    "bebidas": "drinks",
+    "buffet": "buffet",
+    "rodizio": "buffet",
+    "rodízio": "buffet",
+}
+
+_PT_VEHICLE_MAP = {
+    "motorcycle": "motorcycle",
+    "moto": "motorcycle",
+    "motocicleta": "motorcycle",
+    "scooter": "scooter",
+    "motoneta": "scooter",
+    "electric_scooter": "electric_scooter",
+    "electric scooter": "electric_scooter",
+    "scooter eletrica": "electric_scooter",
+    "scooter elétrica": "electric_scooter",
+    "patinete eletrico": "electric_scooter",
+    "patinete elétrico": "electric_scooter",
+    "bicycle": "bicycle",
+    "bicicleta": "bicycle",
+    "bike": "bicycle",
+}
+
+_PT_WEATHER_MAP = {
+    "sunny": "sunny",
+    "sol": "sunny",
+    "ensolarado": "sunny",
+    "cloudy": "cloudy",
+    "nublado": "cloudy",
+    "windy": "windy",
+    "vento": "windy",
+    "ventoso": "windy",
+    "fog": "fog",
+    "neblina": "fog",
+    "nevoeiro": "fog",
+    "stormy": "stormy",
+    "tempestade": "stormy",
+    "chuva": "stormy",
+    "chuvoso": "stormy",
+    "sandstorms": "sandstorms",
+    "tempestade de areia": "sandstorms",
+    "areia": "sandstorms",
 }
 
 _PT_DAY_MAP = {
@@ -81,6 +132,13 @@ _FEATURE_KEY_ALIASES = {
     "dia": "day_of_week",
     "category": "order_category",
     "categoria": "order_category",
+    "vehicle": "vehicle_type",
+    "veiculo": "vehicle_type",
+    "veículo": "vehicle_type",
+    "tipo_veiculo": "vehicle_type",
+    "weather": "weather_condition",
+    "clima": "weather_condition",
+    "condicao_climatica": "weather_condition",
     "regiao": "region",
     "região": "region",
     "value": "order_value",
@@ -99,6 +157,8 @@ _ALLOWED_FEATURE_INPUT_KEYS = frozenset(
         "day_of_week",
         "region",
         "order_category",
+        "vehicle_type",
+        "weather_condition",
         "order_value",
         "estimated_prep_minutes",
         "estimated_delivery_minutes",
@@ -183,14 +243,15 @@ class ToolRegistry:
             {
                 "name": AllowedToolName.COMPARE_GROUPS.value,
                 "description": (
-                    "Compara grupos segmentados por uma dimensão (region, order_category, hour_of_day, "
-                    "day_of_week, is_weekend). Use SOMENTE quando houver agrupamento por uma dessas dimensões."
+                    "Compara grupos segmentados por uma dimensão (region, order_category, vehicle_type, "
+                    "weather_condition, hour_of_day, day_of_week, is_weekend). Use SOMENTE quando houver "
+                    "agrupamento por uma dessas dimensões."
                 ),
                 "arguments": {
-                    "group_by": "region | order_category | hour_of_day | day_of_week | is_weekend (obrigatório)",
+                    "group_by": "region | order_category | vehicle_type | weather_condition | hour_of_day | day_of_week | is_weekend (obrigatório)",
                     "metric": "late_rate | order_count | avg_delivery_minutes | avg_prep_minutes | avg_order_value | avg_delay_minutes",
                     "metrics": "lista opcional de métricas quando o usuário pedir mais de uma métrica na mesma pergunta",
-                    "filters": "dict opcional ex.: {'region': 'central', 'order_category': 'restaurant'}",
+                    "filters": "dict opcional ex.: {'region': 'central', 'order_category': 'meal', 'vehicle_type': 'motorcycle', 'weather_condition': 'sunny'}",
                     "start_date": "YYYY-MM-DD (opcional)",
                     "end_date": "YYYY-MM-DD (opcional)",
                     "start_hour": "0..23 inclusivo (opcional)",
@@ -202,7 +263,9 @@ class ToolRegistry:
                 "description": (
                     "Prevê risco de atraso de 1 pedido no modelo de ML ativo. "
                     "Envie valores puros sem texto extra: hour_of_day (0..23), day_of_week (0=seg..6=dom), "
-                    "region (north|south|east|west|central), order_category (restaurant|fast_food|market|pharmacy|bakery), "
+                    "region (north|south|east|west|central), order_category (meal|snack|drinks|buffet), "
+                    "vehicle_type (motorcycle|scooter|electric_scooter|bicycle), "
+                    "weather_condition (sunny|cloudy|windy|fog|stormy|sandstorms), "
                     "order_value (>0), estimated_prep_minutes (1..180), estimated_delivery_minutes (1..180)."
                 ),
                 "arguments": {
@@ -210,7 +273,9 @@ class ToolRegistry:
                         "hour_of_day": 19,
                         "day_of_week": 5,
                         "region": "central",
-                        "order_category": "restaurant",
+                        "order_category": "meal",
+                        "vehicle_type": "motorcycle",
+                        "weather_condition": "sunny",
                         "order_value": 120.0,
                         "estimated_prep_minutes": 25,
                         "estimated_delivery_minutes": 25,
@@ -442,6 +507,12 @@ class ToolRegistry:
         if isinstance(cleaned_features.get("order_category"), str):
             cat_key = cleaned_features["order_category"].strip().lower()
             cleaned_features["order_category"] = _PT_CATEGORY_MAP.get(cat_key, cat_key)
+        if isinstance(cleaned_features.get("vehicle_type"), str):
+            veh_key = cleaned_features["vehicle_type"].strip().lower()
+            cleaned_features["vehicle_type"] = _PT_VEHICLE_MAP.get(veh_key, veh_key)
+        if isinstance(cleaned_features.get("weather_condition"), str):
+            w_key = cleaned_features["weather_condition"].strip().lower()
+            cleaned_features["weather_condition"] = _PT_WEATHER_MAP.get(w_key, w_key)
         if isinstance(cleaned_features.get("day_of_week"), str):
             day_key = cleaned_features["day_of_week"].strip().lower()
             if day_key.isdigit():

@@ -5,7 +5,7 @@ from typing import Any, Protocol
 
 from ai_ops_copilot.domain.agent import AllowedToolName, EvidenceType, LLMTurnResponse
 from ai_ops_copilot.domain.exceptions import LLMUnavailableError
-from ai_ops_copilot.domain.orders import OrderCategory, Region
+from ai_ops_copilot.domain.orders import OrderCategory, Region, VehicleType, WeatherCondition
 
 _ALLOWED_LOCAL_PREFIXES = ("http://127.0.0.1", "http://localhost")
 
@@ -36,6 +36,8 @@ def build_ollama_turn_json_schema() -> dict[str, Any]:
                                         "enum": [
                                             "region",
                                             "order_category",
+                                            "vehicle_type",
+                                            "weather_condition",
                                             "hour_of_day",
                                             "day_of_week",
                                             "is_weekend",
@@ -81,6 +83,14 @@ def build_ollama_turn_json_schema() -> dict[str, Any]:
                                                 "type": "string",
                                                 "enum": [c.value for c in OrderCategory],
                                             },
+                                            "vehicle_type": {
+                                                "type": "string",
+                                                "enum": [v.value for v in VehicleType],
+                                            },
+                                            "weather_condition": {
+                                                "type": "string",
+                                                "enum": [w.value for w in WeatherCondition],
+                                            },
                                             "is_weekend": {"type": "boolean"},
                                             "day_of_week": {"type": "integer"},
                                             "hour_of_day": {"type": "integer"},
@@ -99,6 +109,14 @@ def build_ollama_turn_json_schema() -> dict[str, Any]:
                                             "order_category": {
                                                 "type": "string",
                                                 "enum": [c.value for c in OrderCategory],
+                                            },
+                                            "vehicle_type": {
+                                                "type": "string",
+                                                "enum": [v.value for v in VehicleType],
+                                            },
+                                            "weather_condition": {
+                                                "type": "string",
+                                                "enum": [w.value for w in WeatherCondition],
                                             },
                                             "order_value": {"type": "number"},
                                             "estimated_prep_minutes": {"type": "integer"},
