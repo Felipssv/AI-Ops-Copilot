@@ -9,22 +9,43 @@ class Region(StrEnum):
     CENTRAL = "central"
 
 class OrderCategory(StrEnum):
-    RESTAURANT = "restaurant"
-    FAST_FOOD = "fast_food"
-    MARKET = "market"
-    PHARMACY = "pharmacy"
-    BAKERY = "bakery"
-    
+    MEAL = "meal"
+    SNACK = "snack"
+    DRINKS = "drinks"
+    BUFFET = "buffet"
+
+
+class VehicleType(StrEnum):
+    MOTORCYCLE = "motorcycle"
+    SCOOTER = "scooter"
+    ELECTRIC_SCOOTER = "electric_scooter"
+    BICYCLE = "bicycle"
+
+
+class WeatherCondition(StrEnum):
+    SUNNY = "sunny"
+    CLOUDY = "cloudy"
+    WINDY = "windy"
+    FOG = "fog"
+    STORMY = "stormy"
+    SANDSTORMS = "sandstorms"
+
 
 VALID_REGIONS: frozenset[str] = frozenset(r.value for r in Region)
 
 VALID_ORDER_CATEGORIES: frozenset[str] = frozenset(c.value for c in OrderCategory)
 
-REQUIRED_ORDER_COLUMNS: tuple[str, ...] =  (
+VALID_VEHICLE_TYPES: frozenset[str] = frozenset(v.value for v in VehicleType)
+
+VALID_WEATHER_CONDITIONS: frozenset[str] = frozenset(w.value for w in WeatherCondition)
+
+REQUIRED_ORDER_COLUMNS: tuple[str, ...] = (
     "order_id",
     "created_at",
     "region",
     "order_category",
+    "vehicle_type",
+    "weather_condition",
     "order_value",
     "estimated_prep_minutes",
     "estimated_delivery_minutes",
@@ -37,10 +58,12 @@ ALLOWED_ML_FEATURES: tuple[str, ...] = (
     "hour_of_day",
     "day_of_week",
     "is_weekend",
-    "region", 
-    "order_category", 
-    "order_value", 
-    "estimated_prep_minutes", 
+    "region",
+    "order_category",
+    "vehicle_type",
+    "weather_condition",
+    "order_value",
+    "estimated_prep_minutes",
     "estimated_delivery_minutes",
 )
 
@@ -83,6 +106,8 @@ class OrderPredictionFeatures(BaseModel):
     day_of_week: int = Field(..., ge=0, le=6)
     region: Region
     order_category: OrderCategory
+    vehicle_type: VehicleType = VehicleType.MOTORCYCLE
+    weather_condition: WeatherCondition = WeatherCondition.SUNNY
     order_value: float = Field(..., gt=0.0, le=MAX_ORDER_VALUE)
     estimated_prep_minutes: int = Field(..., ge=MIN_ESTIMATED_MINUTES, le=MAX_ESTIMATED_MINUTES)
     estimated_delivery_minutes: int = Field(..., ge=MIN_ESTIMATED_MINUTES, le=MAX_ESTIMATED_MINUTES)

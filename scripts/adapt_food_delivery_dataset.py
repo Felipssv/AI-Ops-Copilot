@@ -9,24 +9,40 @@ from ai_ops_copilot.domain.orders import (
 )
 
 _CATEGORY_MAP = {
-    "Meal": "restaurant",
-    "Snack": "fast_food",
-    "Buffet": "market",
-    "Drinks": "bakery",
+    "Meal": "meal",
+    "Snack": "snack",
+    "Buffet": "buffet",
+    "Drinks": "drinks",
 }
 
 _CATEGORY_BASE_VALUE = {
-    "restaurant": 82.0,
-    "fast_food": 42.0,
-    "market": 135.0,
-    "bakery": 28.0,
+    "meal": 82.0,
+    "snack": 42.0,
+    "buffet": 135.0,
+    "drinks": 28.0,
 }
 
 _CATEGORY_EST_PREP = {
-    "restaurant": 15,
-    "fast_food": 10,
-    "market": 18,
-    "bakery": 8,
+    "meal": 15,
+    "snack": 10,
+    "buffet": 18,
+    "drinks": 8,
+}
+
+_VEHICLE_MAP = {
+    "motorcycle": "motorcycle",
+    "scooter": "scooter",
+    "electric_scooter": "electric_scooter",
+    "bicycle": "bicycle",
+}
+
+_WEATHER_MAP = {
+    "sunny": "sunny",
+    "cloudy": "cloudy",
+    "windy": "windy",
+    "fog": "fog",
+    "stormy": "stormy",
+    "sandstorms": "sandstorms",
 }
 
 
@@ -56,9 +72,28 @@ def adapt_food_delivery_dataset(
         raw[col] = raw[col].astype(str).str.strip()
     raw = raw.replace({"NaN": np.nan, "nan": np.nan, "": np.nan})
 
-    # Remove linhas sem horários/data válidos
+    # Remove linhas sem horários/data/clima/veículo válidos
+    raw["weather_clean"] = (
+        raw["Weatherconditions"]
+        .astype(str)
+        .str.replace(r"^conditions\s+", "", regex=True, case=False)
+        .str.strip()
+        .str.lower()
+        .map(_WEATHER_MAP)
+    )
+    raw["vehicle_clean"] = (
+        raw["Type_of_vehicle"].astype(str).str.strip().str.lower().map(_VEHICLE_MAP)
+    )
     raw = raw.dropna(
-        subset=["ID", "Order_Date", "Time_Orderd", "Time_Order_picked", "Time_taken(min)"]
+        subset=[
+            "ID",
+            "Order_Date",
+            "Time_Orderd",
+            "Time_Order_picked",
+            "Time_taken(min)",
+            "weather_clean",
+            "vehicle_clean",
+        ]
     ).copy()
 
     order_date = pd.to_datetime(raw["Order_Date"], format="%d-%m-%Y", errors="coerce")
@@ -86,20 +121,52 @@ def adapt_food_delivery_dataset(
     deliv_lon = raw["Delivery_location_longitude"].abs().to_numpy(dtype=float)
 
     dist_km = np.clip(_haversine_km(rest_lat, rest_lon, deliv_lat, deliv_lon), 0.5, 30.0)
-    dlat = deliv_lat - rest_lat
-    dlon = deliv_lon - rest_lon
+
+    # Centroide geográfico (mediana de lat/lon) por cidade extraída do código Delivery_person_ID
+    city_code = raw["Delivery_person_ID"].str.extract(r"^([A-Z]+?)RES")[0].fillna("GLOBAL")
+    geo_df = pd.DataFrame(
+        {
+            "city": city_code.to_numpy(),
+            "lat": np.where(deliv_lat > 1.0, deliv_lat, np.nan),
+            "lon": np.where(deliv_lon > 1.0, deliv_lon, np.nan),
+        }
+    )
+    center_lat = (
+        geo_df.groupby("city")["lat"]
+        .transform("median")
+        .fillna(float(np.nanmedian(geo_df["lat"])))
+        .to_numpy(dtype=float)
+    )
+    center_lon = (
+        geo_df.groupby("city")["lon"]
+        .transform("median")
+        .fillna(float(np.nanmedian(geo_df["lon"])))
+        .to_numpy(dtype=float)
+    )
+
+    dlat_center = deliv_lat - center_lat
+    dlon_center = deliv_lon - center_lon
+    dist_from_center = _haversine_km(center_lat, center_lon, deliv_lat, deliv_lon)
+    geo_df["dist_center"] = dist_from_center
+    central_radius = (
+        geo_df.groupby("city")["dist_center"]
+        .transform(lambda s: min(float(s.quantile(0.20)), 5.0))
+        .to_numpy(dtype=float)
+    )
 
     regions = np.where(
-        dist_km < 4.0,
+        (dist_from_center <= central_radius) | (deliv_lat <= 1.0) | (deliv_lon <= 1.0),
         "central",
         np.where(
-            np.abs(dlat) >= np.abs(dlon),
-            np.where(dlat >= 0, "north", "south"),
-            np.where(dlon >= 0, "east", "west"),
+            np.abs(dlat_center) >= np.abs(dlon_center),
+            np.where(dlat_center >= 0, "north", "south"),
+            np.where(dlon_center >= 0, "east", "west"),
         ),
     )
 
-    categories = raw["Type_of_order"].map(_CATEGORY_MAP).fillna("restaurant")
+    categories = raw["Type_of_order"].map(_CATEGORY_MAP).fillna("meal")
+    vehicles = raw["vehicle_clean"].to_numpy()
+    weathers = raw["weather_clean"].to_numpy()
 
     rng = np.random.default_rng(random_seed)
     base_val = categories.map(_CATEGORY_BASE_VALUE).to_numpy(dtype=float)
@@ -116,6 +183,8 @@ def adapt_food_delivery_dataset(
             "created_at": order_dt.dt.strftime("%Y-%m-%dT%H:%M:%S"),
             "region": regions,
             "order_category": categories.to_numpy(),
+            "vehicle_type": vehicles,
+            "weather_condition": weathers,
             "order_value": order_value,
             "estimated_prep_minutes": est_prep.to_numpy(),
             "estimated_delivery_minutes": est_delivery,

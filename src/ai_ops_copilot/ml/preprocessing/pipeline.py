@@ -14,7 +14,12 @@ NUMERIC_ML_FEATURES: tuple[str, ...] = (
     "order_value", "estimated_prep_minutes", 
     "estimated_delivery_minutes")
 
-CATEGORICAL_ML_FEATURES: tuple[str, ...] = ("region", "order_category")
+CATEGORICAL_ML_FEATURES: tuple[str, ...] = (
+    "region",
+    "order_category",
+    "vehicle_type",
+    "weather_condition",
+)
 
 
 @dataclass(frozen=True)

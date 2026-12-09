@@ -18,6 +18,8 @@ from ai_ops_copilot.domain.orders import (
     REQUIRED_ORDER_COLUMNS,
     VALID_ORDER_CATEGORIES,
     VALID_REGIONS,
+    VALID_VEHICLE_TYPES,
+    VALID_WEATHER_CONDITIONS,
 )
 MIN_VALID_RECORDS_THRESHOLD = 100
 MAX_INVALID_RATE_THRESHOLD = 0.20
@@ -54,10 +56,12 @@ def validate_orders_dataframe(
     parsed_dt = pd.to_datetime(df["created_at"], errors="coerce")
     checks.append(("created_at", QualityIssueCode.INVALID_DATETIME, parsed_dt.isna() & ~df["created_at"].isna()))
 
-    # 4. Categorias válidas (região e categoria agrupadas em dicionário!)
+    # 4. Categorias válidas (região, categoria, veículo e clima agrupados em dicionário!)
     allowed_categories = {
         "region": VALID_REGIONS,
         "order_category": VALID_ORDER_CATEGORIES,
+        "vehicle_type": VALID_VEHICLE_TYPES,
+        "weather_condition": VALID_WEATHER_CONDITIONS,
     }
     for col, valid_set in allowed_categories.items():
         bad_cat_mask = ~df[col].isin(valid_set) & ~df[col].isna()

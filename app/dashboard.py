@@ -144,7 +144,15 @@ with tab_analytics:
             c1, c2 = st.columns(2)
             group_by = c1.selectbox(
                 "Agrupar por",
-                ["region", "order_category", "hour_of_day", "day_of_week", "is_weekend"],
+                [
+                    "region",
+                    "order_category",
+                    "vehicle_type",
+                    "weather_condition",
+                    "hour_of_day",
+                    "day_of_week",
+                    "is_weekend",
+                ],
             )
             metric = c2.selectbox(
                 "Métrica",
@@ -324,12 +332,20 @@ with tab_ml:
         hour = sc1.slider("Hora do dia", 0, 23, 19)
         dow = sc2.slider("Dia da semana (0=Seg..6=Dom)", 0, 6, 5)
         reg = sc3.selectbox("Região", ["central", "north", "south", "east", "west"])
-        cat = sc4.selectbox("Categoria", ["restaurant", "fast_food", "market", "pharmacy", "bakery"])
+        cat = sc4.selectbox("Categoria do Pedido", ["meal", "snack", "drinks", "buffet"])
 
-        sc5, sc6, sc7 = st.columns(3)
-        val = sc5.number_input("Valor do pedido (R$)", min_value=1.0, value=120.0)
-        prep = sc6.number_input("Preparo estimado (min)", min_value=1, max_value=180, value=25)
-        deliv = sc7.number_input("Entrega estimada (min)", min_value=1, max_value=180, value=25)
+        sc5, sc6, sc7, sc8, sc9 = st.columns(5)
+        veh = sc5.selectbox(
+            "Tipo de Veículo",
+            ["motorcycle", "scooter", "electric_scooter", "bicycle"],
+        )
+        weather = sc6.selectbox(
+            "Condição Climática",
+            ["sunny", "cloudy", "windy", "fog", "stormy", "sandstorms"],
+        )
+        val = sc7.number_input("Valor do pedido (R$)", min_value=1.0, value=120.0)
+        prep = sc8.number_input("Preparo estimado (min)", min_value=1, max_value=180, value=25)
+        deliv = sc9.number_input("Entrega estimada (min)", min_value=1, max_value=180, value=25)
 
         if st.button("Prever Risco de Atraso"):
             pred = _request(
@@ -342,6 +358,8 @@ with tab_ml:
                         "day_of_week": int(dow),
                         "region": reg,
                         "order_category": cat,
+                        "vehicle_type": veh,
+                        "weather_condition": weather,
                         "order_value": float(val),
                         "estimated_prep_minutes": int(prep),
                         "estimated_delivery_minutes": int(deliv),

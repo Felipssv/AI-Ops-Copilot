@@ -13,6 +13,8 @@ def predict_order_delay_risk(pipeline: Pipeline, features: OrderPredictionFeatur
         "is_weekend": int(features.is_weekend),
         "region": features.region.value,
         "order_category": features.order_category.value,
+        "vehicle_type": features.vehicle_type.value,
+        "weather_condition": features.weather_condition.value,
         "order_value": features.order_value,
         "estimated_prep_minutes": features.estimated_prep_minutes,
         "estimated_delivery_minutes": features.estimated_delivery_minutes,

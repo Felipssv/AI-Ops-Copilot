@@ -17,13 +17,12 @@ _HOURLY_WEIGHTS: tuple[float, ...] = (
     8.5, 11.0, 10.5, 8.0, 4.5, 1.5 # 18h - 23h
 )
 
-# Mapa: categoria -> (tempo_medio_preparo_min, ticket_medio_reais)
+# Mapa: categoria de pedido -> (tempo_medio_preparo_min, ticket_medio_reais)
 _CATEGORY_PREP_BASE: dict[str, tuple[float, float]] = {
-    "restaurant": (26.0, 78.0),
-    "fast_food": (15.0, 42.0),
-    "market": (30.0, 145.0),
-    "pharmacy": (10.0, 55.0),
-    "bakery": (12.0, 34.0),
+    "meal": (24.0, 82.0),
+    "snack": (14.0, 42.0),
+    "drinks": (9.0, 28.0),
+    "buffet": (28.0, 135.0),
 }
 
 # Mapa: regiao -> tempo_medio_entrega_min
@@ -33,6 +32,24 @@ _REGION_DELIVERY_BASE: dict[str, float] = {
     "south": 24.0,
     "east": 31.0,
     "west": 26.0,
+}
+
+# Penalidade de entrega por tipo de veículo (minutos)
+_VEHICLE_DELIVERY_SHIFT: dict[str, float] = {
+    "motorcycle": 0.0,
+    "scooter": 1.5,
+    "electric_scooter": 3.0,
+    "bicycle": 6.5,
+}
+
+# Penalidade de entrega por condição climática (minutos)
+_WEATHER_DELIVERY_SHIFT: dict[str, float] = {
+    "sunny": 0.0,
+    "cloudy": 0.5,
+    "windy": 1.5,
+    "fog": 4.0,
+    "stormy": 6.0,
+    "sandstorms": 5.5,
 }
 
 def generate_synthetic_orders_df(config: SyntheticDatasetConfig) -> pd.DataFrame:
@@ -62,25 +79,35 @@ def generate_synthetic_orders_df(config: SyntheticDatasetConfig) -> pd.DataFrame
     p=[0.22, 0.20, 0.18, 0.15, 0.25],
     )
     categories = rng.choice(
-        ["restaurant", "fast_food", "market", "pharmacy", "bakery"],
+        ["meal", "snack", "drinks", "buffet"],
         size=n,
-        p=[0.35, 0.25, 0.18, 0.12, 0.10],
+        p=[0.30, 0.30, 0.22, 0.18],
+    )
+    vehicles = rng.choice(
+        ["motorcycle", "scooter", "electric_scooter", "bicycle"],
+        size=n,
+        p=[0.58, 0.33, 0.08, 0.01],
+    )
+    weathers = rng.choice(
+        ["sunny", "cloudy", "windy", "fog", "stormy", "sandstorms"],
+        size=n,
+        p=[0.20, 0.18, 0.17, 0.16, 0.15, 0.14],
     )
 
     base_prep = np.array([_CATEGORY_PREP_BASE[c][0] for c in categories])
     base_val = np.array([_CATEGORY_PREP_BASE[c][1] for c in categories])
     base_deliv = np.array([_REGION_DELIVERY_BASE[r] for r in regions])
+    veh_shift = np.array([_VEHICLE_DELIVERY_SHIFT[v] for v in vehicles])
+    weather_shift = np.array([_WEATHER_DELIVERY_SHIFT[w] for w in weathers])
 
     order_value = np.round(np.clip(base_val + rng.normal(0.0, 18.0, size=n), 8.0, 600.0), 2)
     estimated_prep = np.clip(np.round(base_prep + rng.normal(0.0, 4.0, size=n)), 5, 90).astype(int)
     estimated_delivery = np.clip(np.round(base_deliv + rng.normal(0.0, 5.0, size=n)), 8, 90).astype(int)
 
-
-
     is_lunch_peak = (hours >= 11) & (hours <= 14)
     is_dinner_peak = (hours >= 18) & (hours <= 22)
     is_peak = is_lunch_peak | is_dinner_peak
-    is_complex_cat = np.isin(categories, ["restaurant", "market"])
+    is_complex_cat = np.isin(categories, ["meal", "buffet"])
     is_congested_reg = np.isin(regions, ["central", "east"])
 
     prep_shift = (
@@ -93,6 +120,8 @@ def generate_synthetic_orders_df(config: SyntheticDatasetConfig) -> pd.DataFrame
         np.where(is_dinner_peak, 3.5, np.where(is_lunch_peak, 2.0, -1.5))
         + np.where(is_weekend, 2.0, 0.0)
         + np.where(is_congested_reg & is_peak, 3.5, 0.0)
+        + veh_shift
+        + weather_shift
         + rng.normal(0.0, 4.0 * config.noise_level, size=n)
     )
 
@@ -108,6 +137,8 @@ def generate_synthetic_orders_df(config: SyntheticDatasetConfig) -> pd.DataFrame
         "created_at": created_at,
         "region": regions,
         "order_category": categories,
+        "vehicle_type": vehicles,
+        "weather_condition": weathers,
         "order_value": order_value,
         "estimated_prep_minutes": estimated_prep,
         "estimated_delivery_minutes": estimated_delivery,

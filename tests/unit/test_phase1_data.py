@@ -61,8 +61,12 @@ def test_ca_data_04_analytics_metrics_fidelity() -> None:
     df = generate_synthetic_orders_df(SyntheticDatasetConfig(number_of_orders=400, random_seed=7))
     overview = compute_overview_metrics(df, dataset_id="ds_metrics")
     by_region = compare_groups(df, dataset_id="ds_metrics", group_by="region", metric="late_rate")
+    by_vehicle = compare_groups(df, dataset_id="ds_metrics", group_by="vehicle_type", metric="late_rate")
+    by_weather = compare_groups(df, dataset_id="ds_metrics", group_by="weather_condition", metric="late_rate")
 
     assert overview.total_orders == 400
     assert overview.late_orders + overview.on_time_orders == 400
     assert abs(overview.late_rate - float(df["is_late"].mean())) < 1e-4
     assert sum(item.sample_count for item in by_region.results) == 400
+    assert sum(item.sample_count for item in by_vehicle.results) == 400
+    assert sum(item.sample_count for item in by_weather.results) == 400

@@ -52,7 +52,15 @@ class DatasetQualityReport(BaseModel):
     status: Literal["completed", "failed"] = "completed"
 
 
-GroupByDimension = Literal["hour_of_day", "day_of_week", "is_weekend", "region", "order_category"]
+GroupByDimension = Literal[
+    "hour_of_day",
+    "day_of_week",
+    "is_weekend",
+    "region",
+    "order_category",
+    "vehicle_type",
+    "weather_condition",
+]
 
 AnalyticsMetric = Literal["late_rate", "order_count","avg_delivery_minutes", "avg_prep_minutes", 
                          "avg_order_value", "avg_delay_minutes"]
