@@ -8,7 +8,7 @@ from ai_ops_copilot.agent.orchestration.time_resolver import (
     resolve_time_expression,
 )
 from ai_ops_copilot.domain.agent import AllowedToolName, ToolCallRequest
-from ai_ops_copilot.domain.datasets import AnalyticsMetric
+from ai_ops_copilot.domain.datasets import AnalyticsMetric, GroupByDimension
 
 
 class QueryFunnelSpec(BaseModel):
@@ -17,6 +17,7 @@ class QueryFunnelSpec(BaseModel):
     time_range: ResolvedTimeRange
     dimension_filters: dict[str, Any] = Field(default_factory=dict)
     requested_metrics: list[AnalyticsMetric] = Field(default_factory=list)
+    requested_group_by: GroupByDimension | None = None
     schema_warning: str | None = None
     is_prediction_intent: bool = False
     prediction_features: dict[str, Any] = Field(default_factory=dict)
@@ -86,6 +87,32 @@ def extract_requested_metrics(question: str) -> list[AnalyticsMetric]:
         metrics.append("order_count")
 
     return metrics
+
+
+_GROUP_BY_PATTERNS: tuple[tuple[str, GroupByDimension], ...] = (
+    (r"\b(?:qual|quais|por|entre\s+as?)\s+regi(?:ão|ao|ões|oes)\b", "region"),
+    (r"\b(?:qual|quais|por|entre\s+as?)\s+categoria(?:s)?\b", "order_category"),
+    (r"\b(?:qual|quais|por|entre\s+os?)\s+(?:tipo(?:s)?\s+de\s+)?ve[ií]culo(?:s)?\b", "vehicle_type"),
+    (
+        r"\b(?:qual|quais|por|entre\s+as?)\s+(?:condi[cç](?:ão|ao|ões|oes)\s+clim[aá]tica(?:s)?|clima)\b",
+        "weather_condition",
+    ),
+    (r"\b(?:qual|quais|por|entre\s+as?)\s+hor(?:a|as|ário|ario|ários|arios)\b", "hour_of_day"),
+    (r"\b(?:qual|quais|por|entre\s+os?)\s+dia(?:s)?\s+da\s+semana\b", "day_of_week"),
+)
+
+
+def extract_requested_group_by(question: str) -> GroupByDimension | None:
+    """Identifica genericamente se a pergunta pede agrupamento por alguma das 7 dimensões do schema."""
+    lowered = question.split("[Continuação")[0].lower()
+    for pattern, dim in _GROUP_BY_PATTERNS:
+        if re.search(pattern, lowered):
+            return dim
+    has_weekend = any(k in lowered for k in ("fim de semana", "finais de semana", "final de semana"))
+    has_weekday = any(k in lowered for k in ("dias úteis", "dias uteis", "dia útil", "dia util"))
+    if has_weekend and has_weekday:
+        return "is_weekend"
+    return None
 
 
 def extract_dimension_filters(question: str) -> dict[str, Any]:
@@ -268,10 +295,14 @@ def build_query_funnel(question: str) -> QueryFunnelSpec:
     tr = resolve_time_expression(question)
     dims = extract_dimension_filters(question)
     pred_feats = extract_prediction_features(question, tr, dims) if is_pred else {}
+    req_group_by = (
+        None if (schema_warn is not None or is_pred) else extract_requested_group_by(question)
+    )
     return QueryFunnelSpec(
         time_range=tr,
         dimension_filters=dims,
         requested_metrics=extract_requested_metrics(question),
+        requested_group_by=req_group_by,
         schema_warning=schema_warn,
         is_prediction_intent=is_pred,
         prediction_features=pred_feats,

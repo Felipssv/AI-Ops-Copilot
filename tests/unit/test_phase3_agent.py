@@ -566,3 +566,13 @@ def test_agent_catches_and_corrects_answer_target_label_swap() -> None:
     assert winner in resp.answer
     assert len(mock_llm.received_messages) == 3
     assert "Inconsistência factual detectada" in mock_llm.received_messages[2][-1]["content"]
+
+    # Extração genérica de GROUP BY para todas as 7 dimensões vs pergunta global (None)
+    assert build_query_funnel("Qual região tem o maior tempo médio de entrega real?").requested_group_by == "region"
+    assert build_query_funnel("Qual categoria tem o maior ticket médio?").requested_group_by == "order_category"
+    assert build_query_funnel("Qual tipo de veículo atrasa mais?").requested_group_by == "vehicle_type"
+    assert build_query_funnel("Qual condição climática tem mais atrasos?").requested_group_by == "weather_condition"
+    assert build_query_funnel("Em qual hora do dia a taxa de atraso é maior?").requested_group_by == "hour_of_day"
+    assert build_query_funnel("Compare o atraso por dia da semana.").requested_group_by == "day_of_week"
+    assert build_query_funnel("Finais de semana têm mais atraso que dias úteis?").requested_group_by == "is_weekend"
+    assert build_query_funnel("Qual o tempo médio real de entrega em comparação ao estimado?").requested_group_by is None

@@ -143,10 +143,21 @@ class AgentOrchestrator:
                 f"{resolved_question} "
                 "[Intenção detectada: predição de risco de pedido -> chame obrigatoriamente a ferramenta 'predict_delay_risk'!]"
             )
-        elif funnel.time_range.has_filter or funnel.dimension_filters or len(funnel.requested_metrics) > 1:
+        elif (
+            funnel.requested_group_by is not None
+            or funnel.time_range.has_filter
+            or funnel.dimension_filters
+            or len(funnel.requested_metrics) > 1
+        ):
+            group_hint = (
+                f"group_by='{funnel.requested_group_by}' -> use compare_groups, "
+                if funnel.requested_group_by is not None
+                else ""
+            )
             prompt_question = (
                 f"{resolved_question} "
-                f"[Funil detectado: tempo={funnel.time_range.model_dump(exclude_none=True)}, "
+                f"[Funil detectado: {group_hint}"
+                f"tempo={funnel.time_range.model_dump(exclude_none=True)}, "
                 f"filtros={funnel.dimension_filters}, metricas={funnel.requested_metrics}]"
             )
         messages.append(

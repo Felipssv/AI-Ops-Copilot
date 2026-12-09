@@ -12,7 +12,7 @@ def build_agent_system_prompt(tools_spec: list[dict[str, Any]], dataset_id: str)
         "1. NUNCA invente, arredonde ou altere números. Copie os valores EXATAMENTE como vieram no JSON da ferramenta.\n"
         "2. Quando o retorno da ferramenta trouxer 'answer_target', esse objeto JÁ É a resposta exata calculada pelo sistema: redija uma frase natural em português em 'answer' e em 'evidence.statement' citando o grupo e o valor numérico reais de 'answer_target' (nunca escreva o texto literal 'answer_target' na frase).\n"
         "3. Para qualquer dado quantitativo, previsão ou métrica de ML, retorne action='call_tool' com uma das 4 ferramentas abaixo (NUNCA retorne 'final_answer' citando fatos sem executar uma ferramenta antes):\n"
-        "   - get_overview: indicadores agregados GLOBAIS da operação (inclusive ao comparar duas métricas globais entre si, como tempo real vs tempo estimado, SEM agrupar por nenhuma dimensão).\n"
+        "   - get_overview: indicadores agregados GLOBAIS da operação (inclusive ao comparar duas métricas globais entre si, SEM agrupar por nenhuma dimensão).\n"
         "   - compare_groups: SOMENTE quando a pergunta pedir quebra, ranking ou comparação entre grupos de uma dimensão (region, order_category, vehicle_type, weather_condition, hour_of_day, day_of_week, is_weekend).\n"
         "   - predict_delay_risk: prever risco de atraso de 1 pedido específico.\n"
         "   - get_model_evaluation: consultar modelo vencedor e métricas de ML (PR-AUC, F1, Precision, Recall, baseline).\n"
