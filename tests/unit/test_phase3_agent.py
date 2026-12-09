@@ -11,6 +11,7 @@ from ai_ops_copilot.agent.orchestration import (
     slice_tool_result_for_llm,
 )
 from ai_ops_copilot.agent.runtime import MockLLMProvider
+from ai_ops_copilot.agent.runtime.llm_provider import build_ollama_turn_json_schema
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.data.generator import generate_synthetic_orders_df
 from ai_ops_copilot.domain.agent import (
@@ -490,3 +491,14 @@ def test_agent_recovers_from_premature_final_answer_and_generic_schema_checks() 
     sanitized_req = apply_funnel_to_tool_request(hallucinated_req, no_time_funnel)
     assert "start_date" not in sanitized_req.arguments
     assert "end_date" not in sanitized_req.arguments
+
+    # 4. Structured JSON Schema do Ollama impõe tipos estritos derivados do domínio
+    schema = build_ollama_turn_json_schema()
+    tool_call_schema = schema["properties"]["tool_call"]["anyOf"][0]
+    assert set(tool_call_schema["properties"]["tool_name"]["enum"]) == {
+        t.value for t in AllowedToolName
+    }
+    features_props = tool_call_schema["properties"]["arguments"]["properties"]["features"]["properties"]
+    assert features_props["day_of_week"]["type"] == "integer"
+    assert features_props["hour_of_day"]["type"] == "integer"
+    assert features_props["order_value"]["type"] == "number"

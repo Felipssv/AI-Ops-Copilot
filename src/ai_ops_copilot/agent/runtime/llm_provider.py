@@ -1,12 +1,162 @@
 import json
 import urllib.error
 import urllib.request
-from typing import Protocol
+from typing import Any, Protocol
 
-from ai_ops_copilot.domain.agent import LLMTurnResponse
+from ai_ops_copilot.domain.agent import AllowedToolName, EvidenceType, LLMTurnResponse
 from ai_ops_copilot.domain.exceptions import LLMUnavailableError
+from ai_ops_copilot.domain.orders import OrderCategory, Region
 
 _ALLOWED_LOCAL_PREFIXES = ("http://127.0.0.1", "http://localhost")
+
+
+def build_ollama_turn_json_schema() -> dict[str, Any]:
+    """Constrói o JSON Schema estruturado para o decodificador do Ollama a partir dos contratos de domínio."""
+    return {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["call_tool", "final_answer"],
+            },
+            "tool_call": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "tool_name": {
+                                "type": "string",
+                                "enum": [t.value for t in AllowedToolName],
+                            },
+                            "arguments": {
+                                "type": "object",
+                                "properties": {
+                                    "group_by": {
+                                        "type": "string",
+                                        "enum": [
+                                            "region",
+                                            "order_category",
+                                            "hour_of_day",
+                                            "day_of_week",
+                                            "is_weekend",
+                                        ],
+                                    },
+                                    "metric": {
+                                        "type": "string",
+                                        "enum": [
+                                            "late_rate",
+                                            "order_count",
+                                            "avg_delivery_minutes",
+                                            "avg_prep_minutes",
+                                            "avg_order_value",
+                                            "avg_delay_minutes",
+                                        ],
+                                    },
+                                    "metrics": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "string",
+                                            "enum": [
+                                                "late_rate",
+                                                "order_count",
+                                                "avg_delivery_minutes",
+                                                "avg_prep_minutes",
+                                                "avg_order_value",
+                                                "avg_delay_minutes",
+                                            ],
+                                        },
+                                    },
+                                    "start_date": {"type": "string"},
+                                    "end_date": {"type": "string"},
+                                    "start_hour": {"type": "integer"},
+                                    "end_hour": {"type": "integer"},
+                                    "filters": {
+                                        "type": "object",
+                                        "properties": {
+                                            "region": {
+                                                "type": "string",
+                                                "enum": [r.value for r in Region],
+                                            },
+                                            "order_category": {
+                                                "type": "string",
+                                                "enum": [c.value for c in OrderCategory],
+                                            },
+                                            "is_weekend": {"type": "boolean"},
+                                            "day_of_week": {"type": "integer"},
+                                            "hour_of_day": {"type": "integer"},
+                                        },
+                                        "additionalProperties": False,
+                                    },
+                                    "features": {
+                                        "type": "object",
+                                        "properties": {
+                                            "hour_of_day": {"type": "integer"},
+                                            "day_of_week": {"type": "integer"},
+                                            "region": {
+                                                "type": "string",
+                                                "enum": [r.value for r in Region],
+                                            },
+                                            "order_category": {
+                                                "type": "string",
+                                                "enum": [c.value for c in OrderCategory],
+                                            },
+                                            "order_value": {"type": "number"},
+                                            "estimated_prep_minutes": {"type": "integer"},
+                                            "estimated_delivery_minutes": {"type": "integer"},
+                                        },
+                                        "required": [
+                                            "hour_of_day",
+                                            "day_of_week",
+                                            "region",
+                                            "order_category",
+                                            "order_value",
+                                            "estimated_prep_minutes",
+                                            "estimated_delivery_minutes",
+                                        ],
+                                        "additionalProperties": False,
+                                    },
+                                },
+                                "additionalProperties": False,
+                            },
+                        },
+                        "required": ["tool_name", "arguments"],
+                        "additionalProperties": False,
+                    },
+                    {"type": "null"},
+                ]
+            },
+            "answer": {
+                "anyOf": [{"type": "string"}, {"type": "null"}],
+            },
+            "evidence": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "type": {
+                            "type": "string",
+                            "enum": [e.value for e in EvidenceType],
+                        },
+                        "statement": {"type": "string"},
+                        "result_reference": {
+                            "anyOf": [{"type": "string"}, {"type": "null"}],
+                        },
+                    },
+                    "required": ["type", "statement"],
+                    "additionalProperties": False,
+                },
+            },
+            "limitations": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    }
+
+
+_OLLAMA_TURN_JSON_SCHEMA = build_ollama_turn_json_schema()
 
 
 class LLMProvider(Protocol):
@@ -53,7 +203,7 @@ class OllamaAdapter:
             "model": self.model_name,
             "messages": messages,
             "stream": False,
-            "format": "json",
+            "format": _OLLAMA_TURN_JSON_SCHEMA,
             "options": {"temperature": 0.0, "num_ctx": 8192, "num_predict": 512},
         }
         req = urllib.request.Request(
