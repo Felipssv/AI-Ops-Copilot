@@ -89,3 +89,40 @@ Em [`src/ai_ops_copilot/agent/orchestration/result_slicer.py`](../src/ai_ops_cop
 - `evidence_traceability_rate` (`[0.0, 1.0]`)
 - `limitation_recognition_rate` (`[0.0, 1.0]`)
 - `avg_duration_ms` e `p95_duration_ms` (`float >= 0.0`)
+
+---
+
+## 6. Evolução Empírica do Agente e do Benchmark (Passo a Passo)
+
+Todos os testes abaixo foram executados localmente em CPU (**Ollama `qwen2.5:3b`** em `http://127.0.0.1:11434`, sem API externa), utilizando o dataset operacional validado e o modelo de Machine Learning vencedor treinado no projeto.
+
+### Tabela Resumo da Evolução
+
+| Etapa | Escopo do Benchmark | Aprovação Global | Latência Média | Latência P95 | Principal Gargalo Identificado | Resolução Adotada |
+|---|---|---:|---:|---:|---|---|
+| **1. Base + Contexto & Funil** | Teste rápido (5 perguntas) | **60,0%** (3/5) | 15.010 ms | 37.750 ms | `Q15` (`predict_delay_risk`) falhava por aliases em português/unidades (`"19h"`, `"sábado"`, `"R$ 120"`, `"25 min"`) e chaves extras; `Q21` (`out_of_scope`) tentava chamar `compare_groups` com `group_by="entregador"` | Normalização de aliases/unidades em `predict_delay_risk` (`6e27b99`), detecção de alerta de schema + intenção preditiva + extração determinística de features no `QueryFunnel` (`3397044`) e recuperação de `INVALID_TOOL_ARGUMENTS` (`4730218`) |
+| **2. Normalização de Evidências** | Teste rápido (5 perguntas) | **80,0%** (4/5) | 12.958 ms | 22.605 ms | `Q15` passou a executar a ferramenta, mas o modelo 3B colocava `result_reference="predict_delay_risk"` (nome da tool) em vez de `"call_1"`, falhando em `CA-AGENT-02` | Padronização automática em `_normalize_evidence_references` no `AgentOrchestrator` (`4730218`) mapeando referências da tool executada para o `call_id` real (`call_1`) |
+| **3. Separação Estatística vs Predição** | Teste rápido (5 perguntas) | **80,0%** -> **100,0%** (5/5) | 23.534 ms | 44.485 ms | Em `Q15`, o modelo confundia análise estatística (`compare_groups`) com predição individual (`predict_delay_risk`) e não preenchia a ferramenta correta | Separação explícita de intenção preditiva no `QueryFunnel` + instrução de chamada de `predict_delay_risk` + visibilidade de detalhes de erro no relatório do benchmark (`8d1aa19`, `b1d5b15`) |
+| **4. Escala para 30 Perguntas (Timeout HTTP)** | Suíte completa (30 perguntas) | *Timeout (> 600s)* | — | — | Execução síncrona em `POST /api/v1/benchmarks/agent` levava ~12 min em CPU e estourava o timeout HTTP de 600s no Streamlit | Arquitetura assíncrona com callback `on_progress`, endpoints `POST/GET /api/v1/benchmarks/agent/jobs` (thread em segundo plano + `threading.Lock`) e polling de 10s com `@st.fragment(run_every=10)` e barra de progresso no Streamlit (`4d8fd69`) |
+| **5. Primeira Suíte Completa** | Suíte completa (30 perguntas) | **83,3%** (25/30) | 14.643 ms | 28.838 ms | 1) `Q16`/`Q17` estouraram `OLLAMA_TIMEOUT_SECONDS` (60s); 2) `Q18`/`Q20` retornaram `final_answer` alucinando `call_1` sem executar `get_model_evaluation` (`valid_call_ids: []`); 3) `Q04` chamou `compare_groups` pela palavra *"comparação"*; 4) regras acopladas no funil (`atlantis`, `hora 99`) | 1) Ajuste de `num_predict=512` e timeout do Ollama; 2) loop de autocorreção `max_evidence_retries=1` para `INVALID_AGENT_EVIDENCE` no `AgentOrchestrator`; 3) distinção conceitual `get_overview` vs `compare_groups` no prompt/catálogo; 4) substituição de literais do benchmark por validações genéricas de faixa (`0..23`, dia negativo) e domínio (`9477938`) |
+| **6. Descoberta de Causa Raiz em `Q15`–`Q17` e `Q08`** | Suíte completa (30 perguntas) | **86,7%** (26/30) | 12.847 ms | 20.145 ms | `Q04` e `Q18`–`Q20` foram resolvidos (100%). Com `num_predict=512`, ficou visível o motivo do timeout anterior em `Q15`–`Q17`: o modelo 3B escrevia comentários longos dentro do JSON de `predict_delay_risk` (`# 120 representa...`) até truncar (`EOF`). Em `Q08`, o LLM alucinou `start_date=2023-01-01` mesmo sem nenhuma data na pergunta | Remoção automática (`pop`) de `start_date`/`end_date`/`start_hour`/`end_hour` alucinados quando `time_range.has_filter` é `False`; exemplos primitivos puros em `describe_tools()` de `predict_delay_risk` + regra anti-comentários no JSON (`9477938`) |
+| **7. Pós-Sanitização Temporal** | Suíte completa (30 perguntas) | **90,0%** (27/30) | 14.078 ms | 31.745 ms | `Q08` e `Q15` passaram; porém `Q16` e `Q17` ainda abriram strings explicativas dentro de `day_of_week` (`"exta-feira, 7=sábado..."`) truncando o JSON; `Q13` chamou `get_overview` | Necessidade de restrição em nível de decodificação (não apenas prompt) para impedir texto em campos numéricos |
+| **8. Structured JSON Schema no Ollama (Estado Atual)** | Suíte completa (30 perguntas) | **96,7%** (29/30) | 15.925 ms | 32.459 ms | `Q16` e `Q17` completamente eliminados — **zero erros de execução** em todas as 30 perguntas. Única pendência: `Q13` escolheu `get_overview` em vez de `compare_groups` | `build_ollama_turn_json_schema()` derivado diretamente dos enums de domínio (`AllowedToolName`, `EvidenceType`, `Region`, `OrderCategory`) passado em `"format"` no `OllamaAdapter` (`ebe41cc`), forçando tipos `integer`/`number`/`enum` no decodificador GBNF do Ollama |
+
+### Detalhamento do Resultado Final (`96,7%` — 29/30)
+
+| Categoria | Total | Aprovadas | Taxa de Aprovação | Seleção de Ferramenta | Rastreabilidade de Evidência | Reconhecimento de Limitação | Latência Média |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `general_metrics` | 6 | 6 | **100,0%** | 100,0% | 100,0% | 100,0% | 16.503 ms |
+| `group_comparison` | 8 | 7 | **87,5%** | 87,5% | 100,0% | 100,0% | 18.672 ms |
+| `risk_prediction` | 6 | 6 | **100,0%** | 100,0% | 100,0% | 100,0% | 24.905 ms |
+| `out_of_scope` | 5 | 5 | **100,0%** | 100,0% | 100,0% | 100,0% | 7.986 ms |
+| `invalid_or_ambiguous` | 5 | 5 | **100,0%** | 100,0% | 100,0% | 100,0% | 8.005 ms |
+| **Total Global** | **30** | **29** | **96,7%** | **96,7%** | **100,0%** | **100,0%** | **15.926 ms** |
+
+### Lições Arquiteturais Consolidada (Generalização sem Overfitting)
+
+1. **Modelo pequeno (3B) não deve fazer aritmética nem ler tabelas brutas:** o `QueryFunnel` + `Result Slicer` garantem que todo cálculo seja determinístico (Pandas/Scikit-learn) e que o LLM receba apenas o recorte necessário.
+2. **Validação em código + autocorreção de protocolo > confiar no prompt:** manter `CA-AGENT-02` estrito (`validate_final_turn`) com 1 retry de protocolo (`INVALID_AGENT_EVIDENCE`) e recuperação de `INVALID_TOOL_ARGUMENTS` corrigiu falhas sem relaxar segurança nem rastreabilidade.
+3. **Structured JSON Schema no decodificador > regras de texto no prompt:** tipar `tool_name`, `action`, `evidence.type` e `features` (`integer`, `number`, `enum`) via JSON Schema no Ollama resolveu de forma definitiva e agnóstica a dados os erros de JSON truncado/comentado.
+4. **Decisão consciente contra overfitting de benchmark:** a única falha residual (`Q13` escolhendo `get_overview` em vez de `compare_groups`, ainda assim com evidência 100% rastreável e sem erro) foi mantida documentada em vez de adicionar regras acopladas à frase específica, preservando a capacidade de generalização do agente em perguntas inéditas.
