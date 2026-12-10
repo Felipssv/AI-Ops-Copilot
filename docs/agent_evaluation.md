@@ -12,8 +12,9 @@ Implementadas em [`src/ai_ops_copilot/data/analytics/metrics.py`](../src/ai_ops_
 |---|---|---|---|
 | `late_rate` | Média de `is_late` (`0` ou `1`) | Proporção `float` `[0.0, 1.0]` (`4` casas decimais) | *"taxa de atraso"*, *"percentual de atraso"*, *"atrasa mais"*, *"mais atraso"* |
 | `order_count` | `len(group_df)` | Contagem inteira (`float` em grupos, `int` no overview) | *"volume"*, *"quantidade de pedidos"*, *"quantos pedidos"*, *"total de pedidos"* |
-| `avg_delivery_minutes` | Média de `actual_delivery_minutes` | Minutos (`float`, `4` casas) | *"tempo de entrega"*, *"tempo médio de entrega"*, *"duração da entrega"* |
+| `avg_delivery_minutes` | Média de `actual_delivery_minutes` | Minutos (`float`, `4` casas) | *"tempo de entrega"*, *"tempo médio de entrega"*, *"tempo médio real de entrega"*, *"duração da entrega"* |
 | `avg_prep_minutes` | Média de `actual_prep_minutes` | Minutos (`float`, `4` casas) | *"preparo"*, *"preparação"* |
+| `avg_total_minutes` | Média de `actual_total_minutes` (`actual_prep_minutes + actual_delivery_minutes`) | Minutos (`float`, `4` casas) | *"tempo total"*, *"ciclo completo"*, menção conjunta de preparo + entrega, ou *"mais rápido"* / *"mais lento"* |
 | `avg_order_value` | Média de `order_value` | Valor monetário (`float`, `4` casas) | *"ticket"*, *"valor médio"*, *"preço"*, *"valor dos pedidos"* |
 | `avg_delay_minutes` | Média de `actual_total_minutes - promised_total_minutes` | Minutos (`float`, negativo = adiantado) | *"minutos de atraso"*, *"atraso médio"*, *"tempo de atraso"* |
 
@@ -81,7 +82,7 @@ Implementadas em [`src/ai_ops_copilot/domain/ml/models.py`](../src/ai_ops_copilo
 
 Em [`src/ai_ops_copilot/agent/orchestration/result_slicer.py`](../src/ai_ops_copilot/agent/orchestration/result_slicer.py), o recibo completo fica salvo no PostgreSQL (`ToolCallRecord`), mas o LLM recebe apenas a projeção enxuta:
 
-1. **`compare_groups` com extremo (`maior` / `menor`):** envia `focus` (`"highest"` ou `"lowest"`), `applied_filters`, **`answer_target`** (`{"group": ..., "value": ..., "sample_count": ...}`) e apenas 3 itens de contexto (`top_3_context` ou `bottom_3_context`).
+1. **`compare_groups` com extremo (`maior` / `menor` / velocidade):** envia `focus` (`"highest"` ou `"lowest"` — com precedência para expressões compostas como *"mais rápido"* -> `"lowest"`, indicando menor duração, e *"mais lento"* -> `"highest"`), `applied_filters`, **`answer_target`** (`{"group": ..., "value": ..., "sample_count": ...}`) e apenas 3 itens de contexto (`top_3_context` ou `bottom_3_context`).
 2. **`get_overview`:** filtra apenas os campos de `_OVERVIEW_METRIC_FIELDS` correspondentes às métricas pedidas na pergunta.
 3. **`get_model_evaluation`:** remove matrizes de confusão e partições intermediárias, enviando `selected_model_name`, `winner_beats_baseline_pr_auc`, `winner_test_metrics`, `baseline_test_metrics` e `candidates_ranking`.
 

@@ -14,6 +14,7 @@ Implemented in [`src/ai_ops_copilot/data/analytics/metrics.py`](../src/ai_ops_co
 | `order_count` | `len(group_df)` | Integer count | order volume, number of orders, total orders |
 | `avg_delivery_minutes` | Mean of `actual_delivery_minutes` | Minutes (`float`, `4` decimals) | delivery time, average delivery duration |
 | `avg_prep_minutes` | Mean of `actual_prep_minutes` | Minutes (`float`, `4` decimals) | prep time, preparation duration |
+| `avg_total_minutes` | Mean of `actual_total_minutes` (`actual_prep_minutes + actual_delivery_minutes`) | Minutes (`float`, `4` decimals) | total cycle time (prep + delivery), fastest / slowest order |
 | `avg_order_value` | Mean of `order_value` | Currency (`float`, `4` decimals) | average ticket, order value, price |
 | `avg_delay_minutes` | Mean of `actual_total_minutes - promised_total_minutes` | Minutes (`float`, negative = early) | average delay in minutes |
 
@@ -54,7 +55,7 @@ Implemented in [`src/ai_ops_copilot/agent/orchestration/time_resolver.py`](../sr
 ## 4. JSON Projection for the LLM (`Result Slicer`)
 
 In [`src/ai_ops_copilot/agent/orchestration/result_slicer.py`](../src/ai_ops_copilot/agent/orchestration/result_slicer.py), full deterministic results are audited in PostgreSQL (`ToolCallRecord`), while the local 3B LLM receives only a concise projection:
-1. **`compare_groups` with extreme focus (`highest` / `lowest`):** sends `focus`, `applied_filters`, **`answer_target`** (`{"group", "value", "sample_count"}`), and at most 3 context items (`top_3_context` / `bottom_3_context`).
+1. **`compare_groups` with extreme focus (`highest` / `lowest` / speed):** sends `focus` (`"highest"` or `"lowest"` — giving precedence to compound speed phrases such as *"mais rápido"* -> `"lowest"` for shortest duration, and *"mais lento"* -> `"highest"`), `applied_filters`, **`answer_target`** (`{"group", "value", "sample_count"}`), and at most 3 context items (`top_3_context` / `bottom_3_context`).
 2. **`get_overview`:** projects only the metric fields requested in the question.
 3. **`get_model_evaluation`:** strips confusion matrices and intermediate splits, sending `selected_model_name`, `winner_beats_baseline_pr_auc`, `winner_test_metrics`, `baseline_test_metrics`, and `candidates_ranking`.
 
