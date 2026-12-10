@@ -576,3 +576,36 @@ def test_agent_catches_and_corrects_answer_target_label_swap() -> None:
     assert build_query_funnel("Compare o atraso por dia da semana.").requested_group_by == "day_of_week"
     assert build_query_funnel("Finais de semana têm mais atraso que dias úteis?").requested_group_by == "is_weekend"
     assert build_query_funnel("Qual o tempo médio real de entrega em comparação ao estimado?").requested_group_by is None
+
+
+def test_full_cycle_total_minutes_and_speed_polarity() -> None:
+    ctx = _build_context()
+    reg = ToolRegistry()
+
+    fast_q = "qual o tipo de pedido mais rápido? desde seu preparo até sua entrega"
+    fast_funnel = build_query_funnel(fast_q)
+    assert fast_funnel.requested_group_by == "order_category"
+    assert fast_funnel.requested_metrics == ["avg_total_minutes"]
+
+    # Mesmo se o LLM enviar avg_delivery_minutes, o funil promove para avg_total_minutes
+    raw_req = ToolCallRequest(
+        tool_name="compare_groups",
+        arguments={"group_by": "order_category", "metric": "avg_delivery_minutes"},
+    )
+    upgraded_req = apply_funnel_to_tool_request(raw_req, fast_funnel)
+    assert upgraded_req.arguments["metric"] == "avg_total_minutes"
+
+    rec = reg.execute(upgraded_req, ctx, call_id="call_fast")
+    sliced_fast = slice_tool_result_for_llm(rec, fast_q)
+    assert sliced_fast["focus"] == "lowest"
+    assert sliced_fast["answer_target"] == rec.result["results"][-1]
+
+    slow_q = "Qual tipo de pedido é mais lento no ciclo completo?"
+    sliced_slow = slice_tool_result_for_llm(rec, slow_q)
+    assert sliced_slow["focus"] == "highest"
+    assert sliced_slow["answer_target"] == rec.result["results"][0]
+
+    # Perguntas de etapa única preservam sua métrica individual (sem confundir com ciclo total)
+    assert build_query_funnel("Qual categoria possui o maior tempo médio de preparo real?").requested_metrics == ["avg_prep_minutes"]
+    assert build_query_funnel("Qual região tem o maior tempo médio de entrega real?").requested_metrics == ["avg_delivery_minutes"]
+    assert build_query_funnel("Qual o tempo médio real de entrega em comparação ao tempo estimado?").requested_metrics == ["avg_delivery_minutes"]

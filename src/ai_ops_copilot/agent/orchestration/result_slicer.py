@@ -33,12 +33,41 @@ _LOWEST_KEYWORDS = (
     "baixo",
 )
 
+_LOWEST_PHRASES = (
+    "mais rápido",
+    "mais rapido",
+    "mais rápida",
+    "mais rapida",
+    "mais veloz",
+    "mais ágil",
+    "mais agil",
+    "mais curto",
+    "mais curta",
+    "menos demorado",
+    "menos demorada",
+)
+
+_HIGHEST_PHRASES = (
+    "mais lento",
+    "mais lenta",
+    "mais demorado",
+    "mais demorada",
+    "mais longo",
+    "mais longa",
+)
+
 _OVERVIEW_METRIC_FIELDS: dict[str, tuple[str, ...]] = {
     "late_rate": ("total_orders", "late_orders", "on_time_orders", "late_rate"),
     "avg_delay_minutes": ("avg_delay_minutes", "avg_promised_total_minutes", "avg_actual_total_minutes"),
     "avg_order_value": ("total_orders", "avg_order_value"),
     "avg_prep_minutes": ("avg_estimated_prep_minutes", "avg_actual_prep_minutes"),
     "avg_delivery_minutes": ("avg_estimated_delivery_minutes", "avg_actual_delivery_minutes"),
+    "avg_total_minutes": (
+        "avg_actual_total_minutes",
+        "avg_promised_total_minutes",
+        "avg_actual_prep_minutes",
+        "avg_actual_delivery_minutes",
+    ),
     "order_count": ("total_orders", "late_orders", "on_time_orders"),
 }
 
@@ -47,6 +76,14 @@ def detect_extreme_focus(question: str) -> ExtremeFocus:
     """Detecta se a pergunta busca o maior valor, o menor valor ou uma comparação geral."""
     lowered = f" {' '.join(question.lower().split())} "
     primary_part = lowered.split("[continuação")[0]
+
+    # Expressões compostas de velocidade/duração têm precedência sobre o token isolado 'mais'
+    has_lowest_phrase = any(p in primary_part for p in _LOWEST_PHRASES)
+    has_highest_phrase = any(p in primary_part for p in _HIGHEST_PHRASES)
+    if has_lowest_phrase and not has_highest_phrase:
+        return "lowest"
+    if has_highest_phrase and not has_lowest_phrase:
+        return "highest"
 
     wants_high = any(kw in primary_part for kw in _HIGHEST_KEYWORDS)
     wants_low = any(kw in primary_part for kw in _LOWEST_KEYWORDS)

@@ -156,7 +156,15 @@ with tab_analytics:
             )
             metric = c2.selectbox(
                 "Métrica",
-                ["late_rate", "order_count", "avg_delivery_minutes", "avg_prep_minutes", "avg_order_value", "avg_delay_minutes"],
+                [
+                    "late_rate",
+                    "order_count",
+                    "avg_total_minutes",
+                    "avg_delivery_minutes",
+                    "avg_prep_minutes",
+                    "avg_order_value",
+                    "avg_delay_minutes",
+                ],
             )
             cmp = _request(
                 "GET",

@@ -62,8 +62,15 @@ GroupByDimension = Literal[
     "weather_condition",
 ]
 
-AnalyticsMetric = Literal["late_rate", "order_count","avg_delivery_minutes", "avg_prep_minutes", 
-                         "avg_order_value", "avg_delay_minutes"]
+AnalyticsMetric = Literal[
+    "late_rate",
+    "order_count",
+    "avg_delivery_minutes",
+    "avg_prep_minutes",
+    "avg_total_minutes",
+    "avg_order_value",
+    "avg_delay_minutes",
+]
 
 class OverviewMetrics(BaseModel):
     dataset_id: str

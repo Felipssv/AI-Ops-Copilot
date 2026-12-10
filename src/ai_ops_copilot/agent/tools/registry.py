@@ -249,7 +249,7 @@ class ToolRegistry:
                 ),
                 "arguments": {
                     "group_by": "region | order_category | vehicle_type | weather_condition | hour_of_day | day_of_week | is_weekend (obrigatório)",
-                    "metric": "late_rate | order_count | avg_delivery_minutes | avg_prep_minutes | avg_order_value | avg_delay_minutes",
+                    "metric": "late_rate | order_count | avg_delivery_minutes | avg_prep_minutes | avg_total_minutes (ciclo preparo+entrega) | avg_order_value | avg_delay_minutes",
                     "metrics": "lista opcional de métricas quando o usuário pedir mais de uma métrica na mesma pergunta",
                     "filters": "dict opcional ex.: {'region': 'central', 'order_category': 'meal', 'vehicle_type': 'motorcycle', 'weather_condition': 'sunny'}",
                     "start_date": "YYYY-MM-DD (opcional)",

@@ -90,6 +90,7 @@ def compare_groups(
         "late_rate": "is_late",
         "avg_delivery_minutes": "actual_delivery_minutes",
         "avg_prep_minutes": "actual_prep_minutes",
+        "avg_total_minutes": "actual_total_minutes",
         "avg_order_value": "order_value",
         "avg_delay_minutes": "delay_minutes",
     }

@@ -79,10 +79,70 @@ def extract_requested_metrics(question: str) -> list[AnalyticsMetric]:
         metrics.append("late_rate")
     if any(k in lowered for k in ("ticket", "valor médio", "valor medio", "preço", "preco", "valor dos pedidos")):
         metrics.append("avg_order_value")
-    if any(k in lowered for k in ("preparo", "preparação", "preparacao")):
-        metrics.append("avg_prep_minutes")
-    if any(k in lowered for k in ("tempo de entrega", "tempo médio de entrega", "tempo medio de entrega", "duração da entrega")):
-        metrics.append("avg_delivery_minutes")
+    has_prep = any(k in lowered for k in ("preparo", "preparação", "preparacao"))
+    has_deliv = any(
+        k in lowered
+        for k in (
+            "tempo de entrega",
+            "tempo médio de entrega",
+            "tempo medio de entrega",
+            "duração da entrega",
+            "até sua entrega",
+            "ate sua entrega",
+            "até a entrega",
+            "ate a entrega",
+            "entrega",
+        )
+    )
+    wants_total_cycle = (
+        any(
+            k in lowered
+            for k in (
+                "tempo total",
+                "ciclo completo",
+                "todo o ciclo",
+                "tempo médio total",
+                "tempo medio total",
+                "preparo até",
+                "preparo ate",
+            )
+        )
+        or (has_prep and has_deliv)
+        or (
+            any(
+                k in lowered
+                for k in (
+                    "mais rápido",
+                    "mais rapido",
+                    "mais rápida",
+                    "mais rapida",
+                    "mais lento",
+                    "mais lenta",
+                    "mais demorado",
+                    "mais demorada",
+                )
+            )
+            and not (has_prep ^ has_deliv)
+        )
+    )
+
+    if wants_total_cycle:
+        metrics.append("avg_total_minutes")
+    else:
+        if has_prep:
+            metrics.append("avg_prep_minutes")
+        if any(
+            k in lowered
+            for k in (
+                "tempo de entrega",
+                "tempo médio de entrega",
+                "tempo medio de entrega",
+                "tempo médio real de entrega",
+                "tempo medio real de entrega",
+                "duração da entrega",
+            )
+        ):
+            metrics.append("avg_delivery_minutes")
     if any(k in lowered for k in ("volume", "quantidade de pedidos", "quantos pedidos", "total de pedidos", "contagem")):
         metrics.append("order_count")
 
@@ -91,7 +151,10 @@ def extract_requested_metrics(question: str) -> list[AnalyticsMetric]:
 
 _GROUP_BY_PATTERNS: tuple[tuple[str, GroupByDimension], ...] = (
     (r"\b(?:qual|quais|por|entre\s+as?)\s+regi(?:ão|ao|ões|oes)\b", "region"),
-    (r"\b(?:qual|quais|por|entre\s+as?)\s+categoria(?:s)?\b", "order_category"),
+    (
+        r"\b(?:qual|quais|por|entre\s+as?|entre\s+os?)\s+(?:o\s+|a\s+)?(?:categoria(?:s)?|tipo(?:s)?\s+de\s+pedido(?:s)?)\b",
+        "order_category",
+    ),
     (r"\b(?:qual|quais|por|entre\s+os?)\s+(?:tipo(?:s)?\s+de\s+)?ve[ií]culo(?:s)?\b", "vehicle_type"),
     (
         r"\b(?:qual|quais|por|entre\s+as?)\s+(?:condi[cç](?:ão|ao|ões|oes)\s+clim[aá]tica(?:s)?|clima)\b",
@@ -359,6 +422,8 @@ def apply_funnel_to_tool_request(
 
         if len(funnel.requested_metrics) > 1 and not args.get("metrics"):
             args["metrics"] = list(funnel.requested_metrics)
+        elif funnel.requested_metrics == ["avg_total_minutes"]:
+            args["metric"] = "avg_total_minutes"
 
     elif request.tool_name == AllowedToolName.GET_OVERVIEW.value:
         if funnel.dimension_filters and not args.get("filters"):
