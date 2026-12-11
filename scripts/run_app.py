@@ -28,6 +28,10 @@ def main() -> None:
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SRC_DIR)
 
+    deploy_mode = env.get("DEPLOY_MODE", "local").strip().lower()
+    ui_port = env.get("PORT", "8501")
+    ui_address = "0.0.0.0" if deploy_mode == "cloud" else "127.0.0.1"
+
     python_exe = sys.executable
     api_cmd = [
         python_exe,
@@ -45,6 +49,12 @@ def main() -> None:
         "streamlit",
         "run",
         str(ROOT_DIR / "app" / "dashboard.py"),
+        "--server.port",
+        ui_port,
+        "--server.address",
+        ui_address,
+        "--server.headless",
+        "true",
     ]
 
     print("Iniciando API FastAPI na porta 8000...")
@@ -55,7 +65,7 @@ def main() -> None:
     else:
         print("Aviso: API ainda inicializando; subindo Streamlit...")
 
-    print("Iniciando Streamlit em http://localhost:8501...")
+    print(f"Iniciando Streamlit em http://{ui_address}:{ui_port}...")
     ui_proc = subprocess.Popen(ui_cmd, cwd=ROOT_DIR, env=env)
 
     print("\nAplicação rodando! Pressione Ctrl+C neste terminal para encerrar API e Dashboard juntos.\n")
