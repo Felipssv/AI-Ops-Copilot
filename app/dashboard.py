@@ -9,6 +9,22 @@ import streamlit as st
 
 load_dotenv()
 DEFAULT_API_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000/api/v1")
+DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").strip().lower()
+
+_PROVIDER_OPTIONS: dict[str, tuple[str, str]] = {
+    "Ollama (Local)": ("ollama", "qwen2.5:3b"),
+    "Google Gemini (API Key)": ("gemini", "gemini-2.5-flash"),
+    "Anthropic Claude (API Key)": ("claude", "claude-3-5-haiku-latest"),
+    "OpenAI (API Key)": ("openai", "gpt-4o-mini"),
+    "Groq (API Key)": ("groq", "llama-3.3-70b-versatile"),
+}
+
+_CSV_TEMPLATE_SAMPLE = (
+    "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+    "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+    "ORD-000001,2026-01-15T19:15:00,central,meal,motorcycle,sunny,120.00,20,25,22,24,False\n"
+    "ORD-000002,2026-01-15T19:30:00,south,snack,scooter,stormy,45.50,12,20,18,32,True\n"
+)
 
 st.set_page_config(
     page_title="AI Ops Copilot",
@@ -28,41 +44,121 @@ def _request(
         with httpx.Client(timeout=timeout) as client:
             resp = client.request(method, url, **kwargs)
         if resp.status_code >= 400:
-            payload = resp.json()
-            err = payload.get("error", {})
-            st.error(f"[{err.get('code', resp.status_code)}] {err.get('message', resp.text)}")
+            try:
+                payload = resp.json()
+            except ValueError:
+                st.error(f"[{resp.status_code}] {resp.text[:300]}")
+                return None
+            if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                err = payload["error"]
+                st.error(f"[{err.get('code', resp.status_code)}] {err.get('message', resp.text[:300])}")
+            elif isinstance(payload, dict) and "detail" in payload:
+                st.error(f"[{resp.status_code}] {payload['detail']}")
+            else:
+                st.error(f"[{resp.status_code}] {resp.text[:300]}")
             return None
         return resp.json()
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         st.error(f"Erro de comunicação com a API ({url}): {exc}")
         return None
 
 
-st.title("AI Ops Copilot — Operações de Entrega, ML & Agente Local")
+st.title("AI Ops Copilot — Operações de Entrega, ML & Agente IA")
 
 with st.sidebar:
     st.header("Configuração")
-    api_url = st.text_input("URL da API", value=DEFAULT_API_URL)
+    if DEPLOY_MODE == "cloud":
+        api_url = DEFAULT_API_URL
+        st.caption("Modo Cloud: API interna bloqueada para segurança.")
+    else:
+        api_url = st.text_input("URL da API", value=DEFAULT_API_URL)
 
     api_health = _request("GET", api_url, "/health")
-    agent_health = _request("GET", api_url, "/agent/health")
-    if api_health:
-        st.success("API FastAPI: Online")
+    is_cloud_api = (
+        DEPLOY_MODE == "cloud"
+        or (isinstance(api_health, dict) and api_health.get("deploy_mode") == "cloud")
+    )
+    max_rows_limit = (
+        int(api_health.get("max_upload_rows", 10000))
+        if isinstance(api_health, dict)
+        else (10000 if is_cloud_api else 100000)
+    )
+    max_mb_limit = (
+        api_health.get("max_upload_mb", 5.0 if is_cloud_api else 25.0)
+        if isinstance(api_health, dict)
+        else (5.0 if is_cloud_api else 25.0)
+    )
+
+    if isinstance(api_health, dict):
+        storage_label = (
+            "PostgreSQL"
+            if api_health.get("storage_backend") == "postgres"
+            else "Memória da Sessão (Sem Banco)"
+        )
+        st.success(f"API FastAPI: Online ({storage_label})")
     else:
         st.warning("API FastAPI: Offline")
 
-    if isinstance(agent_health, dict) and agent_health.get("available"):
-        st.success(f"Ollama ({agent_health.get('model_name')}): Online")
-    elif isinstance(agent_health, dict):
-        st.warning(f"Ollama ({agent_health.get('model_name')}): Indisponível")
+    st.divider()
+    st.subheader("Provedor de IA (LLM)")
+    provider_labels = list(_PROVIDER_OPTIONS.keys())
+    default_provider_idx = 1 if is_cloud_api else 0
+    selected_provider_label = st.selectbox(
+        "Escolha como rodar o Agente",
+        options=provider_labels,
+        index=default_provider_idx,
+        key="llm_provider_label",
+    )
+    provider_id, default_model = _PROVIDER_OPTIONS[selected_provider_label]
+    if st.session_state.get("_last_provider_id") != provider_id:
+        st.session_state["_last_provider_id"] = provider_id
+        st.session_state["llm_model_input"] = default_model
 
+    llm_model = st.text_input(
+        "Modelo",
+        value=st.session_state.get("llm_model_input", default_model),
+        key="llm_model_input",
+    )
+
+    llm_api_key = ""
+    if provider_id != "ollama":
+        llm_api_key = st.text_input(
+            f"Sua API Key ({provider_id.upper()})",
+            type="password",
+            key="llm_api_key_input",
+            placeholder="Cole sua chave apenas para esta sessão",
+        )
+        st.caption(
+            "Segurança (BYOK): sua API Key fica apenas na memória desta sessão e nunca é gravada em banco, disco ou logs."
+        )
+    elif is_cloud_api:
+        st.warning(
+            "Ollama local (localhost) não é acessível a partir do servidor em nuvem. "
+            "Escolha Gemini, Claude, OpenAI ou Groq para testar online, ou rode o projeto localmente."
+        )
+
+    llm_headers: dict[str, str] = {
+        "X-LLM-Provider": provider_id,
+        "X-LLM-Model": llm_model.strip() or default_model,
+    }
+    if llm_api_key.strip():
+        llm_headers["X-LLM-API-Key"] = llm_api_key.strip()
+
+    agent_health = _request("GET", api_url, "/agent/health", headers=llm_headers)
+    if isinstance(agent_health, dict) and agent_health.get("available"):
+        st.success(f"IA ({agent_health.get('provider', provider_id)} / {agent_health.get('model_name')}): Pronta")
+    elif isinstance(agent_health, dict):
+        reason = agent_health.get("reason") or "Indisponível"
+        st.warning(f"IA ({provider_id}): {reason}")
+
+    st.divider()
     datasets = _request("GET", api_url, "/datasets") or []
     dataset_ids = [d["dataset_id"] for d in datasets] if isinstance(datasets, list) else []
     selected_dataset = st.selectbox(
         "Dataset Ativo",
         options=dataset_ids,
         index=0 if dataset_ids else None,
-        placeholder="Gere ou importe um dataset",
+        placeholder="Nenhum dataset carregado",
     )
 
 tab_data, tab_analytics, tab_ml, tab_agent, tab_bench = st.tabs(
@@ -76,10 +172,25 @@ tab_data, tab_analytics, tab_ml, tab_agent, tab_bench = st.tabs(
 )
 
 with tab_data:
+    if not dataset_ids:
+        st.warning(
+            "Nenhum banco de dados ou dataset carregado ainda. "
+            "Para utilizar o Analytics, o Machine Learning e o Copiloto IA, você precisa primeiro "
+            "**enviar o seu arquivo CSV** ao lado, **gerar um dataset sintético** para testes "
+            "ou configurar um **PostgreSQL (`POSTGRES_DSN`)** no ambiente.",
+            icon=":material/database:",
+        )
+
     col1, col2 = st.columns(2)
     with col1:
         st.subheader("Gerar Dataset Sintético")
-        n_orders = st.number_input("Número de pedidos", min_value=100, max_value=100000, value=2000, step=500)
+        n_orders = st.number_input(
+            "Número de pedidos",
+            min_value=100,
+            max_value=max_rows_limit,
+            value=min(2000, max_rows_limit),
+            step=500,
+        )
         seed = st.number_input("Random Seed", min_value=0, value=42, step=1)
         tolerance = st.number_input("Tolerância de atraso (min)", min_value=0, max_value=60, value=5)
         if st.button("Gerar Dataset", type="primary"):
@@ -98,7 +209,19 @@ with tab_data:
                 st.rerun()
 
     with col2:
+        if is_cloud_api:
+            st.caption("Ambiente público de demonstração: não envie dados reais sensíveis ou confidenciais.")
         st.subheader("Importar CSV Externo")
+        st.caption(
+            f"Aceita apenas arquivos `.csv` UTF-8 válidos (máx. {max_mb_limit} MB e {max_rows_limit:,} linhas), "
+            "com verificação contra binários disfarçados e fórmulas maliciosas."
+        )
+        st.download_button(
+            "Baixar Modelo CSV (12 colunas)",
+            data=_CSV_TEMPLATE_SAMPLE,
+            file_name="modelo_pedidos_ai_ops_copilot.csv",
+            mime="text/csv",
+        )
         uploaded = st.file_uploader("Escolha um arquivo CSV de pedidos", type=["csv"])
         if uploaded is not None and st.button("Enviar CSV"):
             res = _request(
@@ -196,9 +319,12 @@ with tab_ml:
                     st.session_state["last_experiment"] = exp
 
         with c_seed2:
-            seeds_text = st.text_input("Seeds para Estudo de Estabilidade (separadas por vírgula)", value="42, 7, 123")
+            seeds_text = st.text_input("Seeds para Estudo de Estabilidade (máx. 5, separadas por vírgula)", value="42, 7, 123")
             if st.button("Comparar Múltiplas Seeds"):
                 parsed_seeds = [int(s.strip()) for s in seeds_text.split(",") if s.strip().isdigit()]
+                if len(parsed_seeds) > 5:
+                    st.warning("Limite máximo de 5 seeds por comparação; executando apenas as 5 primeiras.")
+                    parsed_seeds = parsed_seeds[:5]
                 multi_exps = []
                 for s in parsed_seeds:
                     exp_s = _request(
@@ -412,7 +538,10 @@ with tab_agent:
                         with st.expander("Auditoria de Ferramentas (Tool Calls)"):
                             st.json(msg["tool_calls"])
 
-        prompt = st.chat_input("Pergunte algo sobre os pedidos (ex.: Qual região tem maior taxa de atraso?)")
+        prompt = st.chat_input(
+            "Pergunte algo sobre os pedidos (ex.: Qual região tem maior taxa de atraso?)",
+            max_chars=2000,
+        )
         if prompt and prompt.strip():
             history_payload = []
             for m in st.session_state[chat_key][-6:]:
@@ -423,13 +552,14 @@ with tab_agent:
                         for tc in m["tool_calls"]
                     ]
                     content = f"{content} [Ferramenta usada neste turno: {', '.join(used)}]"
-                history_payload.append({"role": m["role"], "content": content})
+                history_payload.append({"role": m["role"], "content": content[:4000]})
             st.session_state[chat_key].append({"role": "user", "content": prompt})
 
             resp = _request(
                 "POST",
                 api_url,
                 "/agent/chat",
+                headers=llm_headers,
                 json={
                     "dataset_id": selected_dataset,
                     "question": prompt,
@@ -516,6 +646,7 @@ with tab_bench:
                 "POST",
                 api_url,
                 "/benchmarks/agent/jobs",
+                headers=llm_headers,
                 timeout=30.0,
                 json={"dataset_id": selected_dataset, "limit_per_category": limit},
             )
