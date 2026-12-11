@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -13,7 +14,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ai_ops_copilot.agent.orchestration import AgentOrchestrator
-from ai_ops_copilot.agent.runtime import LLMProvider, OllamaAdapter
+from ai_ops_copilot.agent.runtime import (
+    LLMProvider,
+    OllamaAdapter,
+    create_llm_provider,
+)
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.data.analytics import (
     compare_groups,
@@ -21,7 +26,11 @@ from ai_ops_copilot.data.analytics import (
     compute_overview_metrics,
 )
 from ai_ops_copilot.data.generator import generate_synthetic_dataset
-from ai_ops_copilot.data.ingestion import compute_file_sha256, load_orders_csv
+from ai_ops_copilot.data.ingestion import (
+    compute_file_sha256,
+    load_orders_csv,
+    validate_uploaded_csv_bytes,
+)
 from ai_ops_copilot.data.validation import validate_orders_dataframe
 from ai_ops_copilot.domain.agent import AgentResponse, ChatMessage
 from ai_ops_copilot.domain.datasets import (
@@ -45,7 +54,7 @@ from ai_ops_copilot.domain.exceptions import (
     LLMUnavailableError,
 )
 from ai_ops_copilot.domain.ml import DelayPredictionResponse, ExperimentReport
-from ai_ops_copilot.domain.orders import OrderPredictionFeatures
+from ai_ops_copilot.domain.orders import OrderPredictionFeatures, REQUIRED_ORDER_COLUMNS
 from ai_ops_copilot.evaluation.benchmarks import (
     AgentBenchmarkRunner,
     BenchmarkQuestionResult,
@@ -59,7 +68,7 @@ from ai_ops_copilot.evaluation.datasets import (
 from ai_ops_copilot.ml.artifacts import load_model_pipeline, save_model_pipeline
 from ai_ops_copilot.ml.inference import predict_order_delay_risk
 from ai_ops_copilot.ml.training import run_training_experiment
-from ai_ops_copilot.persistence.database import PostgresStore
+from ai_ops_copilot.persistence.database import InMemoryStore, PostgresStore
 
 
 class TrainExperimentRequest(BaseModel):
@@ -74,9 +83,9 @@ class PredictRequest(BaseModel):
 
 class AgentChatRequest(BaseModel):
     dataset_id: str
-    question: str
+    question: str = Field(..., min_length=1, max_length=2000)
     model_id: str | None = None
-    history: list[ChatMessage] = Field(default_factory=list)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=20)
 
 
 class BenchmarkRequest(BaseModel):
@@ -101,6 +110,8 @@ class BenchmarkJobStatus(BaseModel):
 def _map_domain_error_status(exc: DomainError) -> int:
     if isinstance(exc, DatasetNotFoundError) or exc.code.endswith("_NOT_FOUND"):
         return 404
+    if exc.code == "TOO_MANY_REQUESTS":
+        return 429
     if isinstance(exc, LLMUnavailableError):
         return 503
     if isinstance(exc, (InvalidFileFormatError, InvalidFeaturesError, DatasetNotValidatedError)):
@@ -113,17 +124,30 @@ def create_app(
     llm_provider: LLMProvider | None = None,
     data_dir: Path | str | None = None,
     artifacts_dir: Path | str | None = None,
+    deploy_mode: str | None = None,
 ) -> FastAPI:
+    resolved_deploy_mode = (deploy_mode or os.getenv("DEPLOY_MODE", "local")).strip().lower()
+    is_cloud = resolved_deploy_mode == "cloud"
+    max_upload_bytes = 5 * 1024 * 1024 if is_cloud else 25 * 1024 * 1024
+    max_upload_rows = 10_000 if is_cloud else 100_000
+    max_cached_dfs = 3 if is_cloud else 5
+    max_cached_models = 2 if is_cloud else 3
+    max_benchmark_jobs = 20
+
     app = FastAPI(
         title="AI Ops Copilot API",
         version="1.0.0",
-        description="API REST para dados operacionais, ML supervisionado e Agente de IA local.",
+        description="API REST para dados operacionais, ML supervisionado e Agente de IA local/BYOK.",
+        docs_url=None if is_cloud else "/docs",
+        redoc_url=None if is_cloud else "/redoc",
+        openapi_url=None if is_cloud else "/openapi.json",
     )
 
     resolved_data_dir = Path(data_dir or os.getenv("DATA_DIR", "data"))
     resolved_artifacts_dir = Path(artifacts_dir or os.getenv("ARTIFACTS_DIR", "artifacts"))
 
     app.state.store = store
+    app.state.storage_backend = "custom" if store is not None else "uninitialized"
     app.state.llm_provider = llm_provider or OllamaAdapter(
         model_name=os.getenv("OLLAMA_MODEL_NAME", "qwen2.5:3b"),
         base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
@@ -133,15 +157,33 @@ def create_app(
         keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
     )
     app.state.tool_registry = ToolRegistry()
-    app.state.benchmark_jobs: dict[str, dict[str, Any]] = {}
+    app.state.benchmark_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
     app.state.benchmark_jobs_lock = threading.Lock()
-    app.state.validated_df_cache: dict[tuple[str, str], Any] = {}
-    app.state.model_pipeline_cache: dict[str, Any] = {}
+    app.state.validated_df_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
+    app.state.model_pipeline_cache: OrderedDict[str, Any] = OrderedDict()
     app.state.cache_lock = threading.Lock()
+    app.state.train_semaphore = threading.Semaphore(1 if is_cloud else 2)
+    app.state.benchmark_semaphore = threading.Semaphore(1 if is_cloud else 2)
 
     def get_store() -> Any:
         if app.state.store is None:
-            app.state.store = PostgresStore()
+            backend = os.getenv("STORAGE_BACKEND", "auto").strip().lower()
+            configured_dsn = os.getenv("POSTGRES_DSN", "").strip()
+            mem_datasets = 5 if is_cloud else 20
+            mem_models = 3 if is_cloud else 10
+            if backend == "memory" or (backend == "auto" and is_cloud and not configured_dsn):
+                app.state.store = InMemoryStore(max_datasets=mem_datasets, max_models=mem_models)
+                app.state.storage_backend = "memory"
+            elif backend == "postgres":
+                app.state.store = PostgresStore()
+                app.state.storage_backend = "postgres"
+            else:
+                try:
+                    app.state.store = PostgresStore()
+                    app.state.storage_backend = "postgres"
+                except Exception:
+                    app.state.store = InMemoryStore(max_datasets=mem_datasets, max_models=mem_models)
+                    app.state.storage_backend = "memory"
         return app.state.store
 
     def load_validated_df(dataset_id: str):
@@ -159,6 +201,8 @@ def create_app(
         raw_df = load_orders_csv(ds["file_path"])
         valid_df = validate_orders_dataframe(raw_df, dataset_id=dataset_id).valid_df
         with app.state.cache_lock:
+            while len(app.state.validated_df_cache) >= max_cached_dfs:
+                app.state.validated_df_cache.popitem(last=False)
             app.state.validated_df_cache[cache_key] = valid_df
         return valid_df
 
@@ -167,10 +211,36 @@ def create_app(
             cached = app.state.model_pipeline_cache.get(artifact_path)
         if cached is not None:
             return cached
-        pipeline = load_model_pipeline(artifact_path)
+        pipeline = load_model_pipeline(
+            artifact_path,
+            allowed_dir=resolved_artifacts_dir / "models",
+        )
         with app.state.cache_lock:
+            while len(app.state.model_pipeline_cache) >= max_cached_models:
+                app.state.model_pipeline_cache.popitem(last=False)
             app.state.model_pipeline_cache[artifact_path] = pipeline
         return pipeline
+
+    def resolve_request_llm_provider(request: Request) -> LLMProvider:
+        header_provider = (request.headers.get("X-LLM-Provider") or "").strip().lower()
+        header_model = (request.headers.get("X-LLM-Model") or "").strip() or None
+        header_api_key = (request.headers.get("X-LLM-API-Key") or "").strip() or None
+
+        if not header_provider:
+            if is_cloud and isinstance(app.state.llm_provider, OllamaAdapter):
+                raise LLMUnavailableError(
+                    message="Em ambiente cloud, selecione um provedor de IA (Gemini, Claude, OpenAI ou Groq) e informe sua API Key na barra lateral.",
+                    details={"deploy_mode": resolved_deploy_mode},
+                )
+            return app.state.llm_provider
+
+        return create_llm_provider(
+            provider_name=header_provider,
+            model_name=header_model,
+            api_key=header_api_key,
+            allow_local_ollama=not is_cloud,
+            ollama_fallback=app.state.llm_provider,
+        )
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
@@ -179,12 +249,37 @@ def create_app(
             content=exc.to_error_payload(),
         )
 
+    @app.exception_handler(Exception)
+    async def unexpected_error_handler(_: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "code": "INTERNAL_SERVER_ERROR",
+                    "message": "Erro interno inesperado ao processar a solicitação.",
+                    "details": {},
+                }
+            },
+        )
+
     @app.get("/api/v1/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    def health() -> dict[str, Any]:
+        get_store()
+        return {
+            "status": "ok",
+            "deploy_mode": resolved_deploy_mode,
+            "storage_backend": app.state.storage_backend,
+            "max_upload_mb": round(max_upload_bytes / (1024 * 1024), 1),
+            "max_upload_rows": max_upload_rows,
+        }
 
     @app.post("/api/v1/datasets/generate", status_code=201, response_model=DatasetGenerationResult)
     def generate_dataset(config: SyntheticDatasetConfig) -> DatasetGenerationResult:
+        if is_cloud and config.number_of_orders > max_upload_rows:
+            raise InvalidFeaturesError(
+                message=f"No modo cloud, a geração sintética é limitada a {max_upload_rows} registros.",
+                details={"requested": config.number_of_orders, "max_rows": max_upload_rows},
+            )
         db = get_store()
         result = generate_synthetic_dataset(
             config=config,
@@ -202,19 +297,35 @@ def create_app(
     @app.post("/api/v1/datasets", status_code=201)
     async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
         db = get_store()
+        chunks: list[bytes] = []
+        total_read = 0
+        chunk_size = 256 * 1024
+        while True:
+            chunk = await file.read(chunk_size)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_upload_bytes:
+                raise InvalidFileFormatError(
+                    message=f"Arquivo excede o limite máximo permitido de {max_upload_bytes // (1024 * 1024)} MB.",
+                    details={"file_name": file.filename or "", "max_bytes": max_upload_bytes},
+                )
+            chunks.append(chunk)
+        content = b"".join(chunks)
+
+        df = validate_uploaded_csv_bytes(
+            content=content,
+            filename=file.filename,
+            content_type=file.content_type,
+            max_bytes=max_upload_bytes,
+            max_rows=max_upload_rows,
+        )
+
         dataset_id = f"ds_{uuid4().hex[:12]}"
         upload_dir = resolved_data_dir / "samples"
         upload_dir.mkdir(parents=True, exist_ok=True)
         dest_path = upload_dir / f"{dataset_id}.csv"
-
-        content = await file.read()
-        dest_path.write_bytes(content)
-
-        try:
-            df = load_orders_csv(dest_path)
-        except DomainError:
-            dest_path.unlink(missing_ok=True)
-            raise
+        df[list(REQUIRED_ORDER_COLUMNS)].to_csv(dest_path, index=False, encoding="utf-8")
 
         file_hash = compute_file_sha256(dest_path)
         db.save_dataset(
@@ -281,24 +392,33 @@ def create_app(
 
     @app.post("/api/v1/ml/experiments", status_code=201, response_model=ExperimentReport)
     def train_experiment(req: TrainExperimentRequest) -> ExperimentReport:
-        db = get_store()
-        valid_df = load_validated_df(req.dataset_id)
-        result = run_training_experiment(
-            valid_df,
-            dataset_id=req.dataset_id,
-            random_seed=req.random_seed,
-        )
-        model_id = f"mdl_{uuid4().hex[:12]}"
-        artifact_path = save_model_pipeline(
-            result.best_pipeline,
-            output_dir=resolved_artifacts_dir / "models",
-            model_id=model_id,
-        )
-        report = result.report.model_copy(
-            update={"model_artifact_path": str(artifact_path)}
-        )
-        db.save_experiment(report, model_id=model_id, artifact_path=str(artifact_path))
-        return report
+        if not app.state.train_semaphore.acquire(blocking=False):
+            raise DomainError(
+                code="TOO_MANY_REQUESTS",
+                message="Já existe um treinamento de ML em andamento. Aguarde a conclusão para iniciar outro.",
+            )
+        try:
+            db = get_store()
+            valid_df = load_validated_df(req.dataset_id)
+            result = run_training_experiment(
+                valid_df,
+                dataset_id=req.dataset_id,
+                random_seed=req.random_seed,
+                n_jobs=1 if is_cloud else -1,
+            )
+            model_id = f"mdl_{uuid4().hex[:12]}"
+            artifact_path = save_model_pipeline(
+                result.best_pipeline,
+                output_dir=resolved_artifacts_dir / "models",
+                model_id=model_id,
+            )
+            report = result.report.model_copy(
+                update={"model_artifact_path": str(artifact_path)}
+            )
+            db.save_experiment(report, model_id=model_id, artifact_path=str(artifact_path))
+            return report
+        finally:
+            app.state.train_semaphore.release()
 
     @app.get("/api/v1/ml/experiments/{experiment_id}", response_model=ExperimentReport)
     def get_experiment(experiment_id: str) -> ExperimentReport:
@@ -327,15 +447,26 @@ def create_app(
         )
 
     @app.get("/api/v1/agent/health")
-    def agent_health() -> dict[str, Any]:
-        provider: LLMProvider = app.state.llm_provider
-        return {
-            "available": provider.health_check(),
-            "model_name": provider.model_name,
-        }
+    def agent_health(request: Request) -> dict[str, Any]:
+        header_provider = (request.headers.get("X-LLM-Provider") or "").strip().lower()
+        try:
+            provider = resolve_request_llm_provider(request)
+            return {
+                "available": provider.health_check(),
+                "model_name": provider.model_name,
+                "provider": getattr(provider, "provider_name", header_provider or "ollama"),
+            }
+        except DomainError as exc:
+            return {
+                "available": False,
+                "model_name": (request.headers.get("X-LLM-Model") or "").strip() or "unconfigured",
+                "provider": header_provider or ("byok" if is_cloud else "ollama"),
+                "reason": exc.message,
+            }
 
     @app.post("/api/v1/agent/chat", response_model=AgentResponse)
-    def agent_chat(req: AgentChatRequest) -> AgentResponse:
+    def agent_chat(req: AgentChatRequest, request: Request) -> AgentResponse:
+        provider = resolve_request_llm_provider(request)
         db = get_store()
         valid_df = load_validated_df(req.dataset_id)
         model_meta = (
@@ -357,7 +488,7 @@ def create_app(
             experiment_report=exp_report,
         )
         orchestrator = AgentOrchestrator(
-            llm_provider=app.state.llm_provider,
+            llm_provider=provider,
             tool_registry=app.state.tool_registry,
         )
         response = orchestrator.run(req.question, ctx, history=req.history)
@@ -399,11 +530,12 @@ def create_app(
         return BENCHMARK_QUESTIONS
 
     @app.post("/api/v1/benchmarks/agent", response_model=BenchmarkReport)
-    def run_agent_benchmark(req: BenchmarkRequest) -> BenchmarkReport:
+    def run_agent_benchmark(req: BenchmarkRequest, request: Request) -> BenchmarkReport:
+        provider = resolve_request_llm_provider(request)
         db = get_store()
         ctx = _build_benchmark_context(req.dataset_id)
         orchestrator = AgentOrchestrator(
-            llm_provider=app.state.llm_provider,
+            llm_provider=provider,
             tool_registry=app.state.tool_registry,
         )
         selected_questions = _select_benchmark_questions(req.limit_per_category)
@@ -425,81 +557,103 @@ def create_app(
         status_code=202,
         response_model=BenchmarkJobStatus,
     )
-    def start_agent_benchmark_job(req: BenchmarkRequest) -> BenchmarkJobStatus:
-        db = get_store()
-        ctx = _build_benchmark_context(req.dataset_id)
-        selected_questions = _select_benchmark_questions(req.limit_per_category)
+    def start_agent_benchmark_job(
+        req: BenchmarkRequest, request: Request
+    ) -> BenchmarkJobStatus:
+        if not app.state.benchmark_semaphore.acquire(blocking=False):
+            raise DomainError(
+                code="TOO_MANY_REQUESTS",
+                message="Já existe um benchmark em execução. Aguarde o término para iniciar outro.",
+            )
+        worker_started = False
+        try:
+            provider = resolve_request_llm_provider(request)
+            db = get_store()
+            ctx = _build_benchmark_context(req.dataset_id)
+            selected_questions = _select_benchmark_questions(req.limit_per_category)
 
-        job_id = f"bjob_{uuid4().hex[:12]}"
-        started_at = datetime.now(timezone.utc).isoformat()
-        initial_state: dict[str, Any] = {
-            "job_id": job_id,
-            "dataset_id": req.dataset_id,
-            "status": "running",
-            "total": len(selected_questions),
-            "completed": 0,
-            "passed_so_far": 0,
-            "current_question_id": None,
-            "started_at": started_at,
-            "finished_at": None,
-            "report": None,
-            "error": None,
-        }
-        with app.state.benchmark_jobs_lock:
-            app.state.benchmark_jobs[job_id] = initial_state
-
-        def _on_progress(
-            completed: int,
-            _total: int,
-            q_result: BenchmarkQuestionResult,
-        ) -> None:
+            job_id = f"bjob_{uuid4().hex[:12]}"
+            started_at = datetime.now(timezone.utc).isoformat()
+            initial_state: dict[str, Any] = {
+                "job_id": job_id,
+                "dataset_id": req.dataset_id,
+                "status": "running",
+                "total": len(selected_questions),
+                "completed": 0,
+                "passed_so_far": 0,
+                "current_question_id": None,
+                "started_at": started_at,
+                "finished_at": None,
+                "report": None,
+                "error": None,
+            }
             with app.state.benchmark_jobs_lock:
-                job = app.state.benchmark_jobs[job_id]
-                job["completed"] = completed
-                job["current_question_id"] = q_result.question_id
-                if q_result.passed:
-                    job["passed_so_far"] += 1
+                while len(app.state.benchmark_jobs) >= max_benchmark_jobs:
+                    app.state.benchmark_jobs.popitem(last=False)
+                app.state.benchmark_jobs[job_id] = initial_state
 
-        def _worker() -> None:
-            try:
-                orchestrator = AgentOrchestrator(
-                    llm_provider=app.state.llm_provider,
-                    tool_registry=app.state.tool_registry,
-                )
-                runner = AgentBenchmarkRunner(orchestrator)
-                report = runner.run(
-                    ctx,
-                    questions=selected_questions,
-                    on_progress=_on_progress,
-                )
-                db.save_benchmark_run(
-                    benchmark_id=report.benchmark_id,
-                    dataset_id=report.dataset_id,
-                    model_name=report.model_name,
-                    total_questions=report.total_questions,
-                    passed_questions=report.passed_questions,
-                    report_payload=report.model_dump(),
-                )
+            def _on_progress(
+                completed: int,
+                _total: int,
+                q_result: BenchmarkQuestionResult,
+            ) -> None:
                 with app.state.benchmark_jobs_lock:
                     job = app.state.benchmark_jobs[job_id]
-                    job["status"] = "completed"
-                    job["report"] = report
-                    job["finished_at"] = datetime.now(timezone.utc).isoformat()
-            except Exception as exc:
-                with app.state.benchmark_jobs_lock:
-                    job = app.state.benchmark_jobs[job_id]
-                    job["status"] = "failed"
-                    job["error"] = str(exc)
-                    job["finished_at"] = datetime.now(timezone.utc).isoformat()
+                    job["completed"] = completed
+                    job["current_question_id"] = q_result.question_id
+                    if q_result.passed:
+                        job["passed_so_far"] += 1
 
-        worker = threading.Thread(
-            target=_worker,
-            daemon=True,
-            name=f"benchmark-{job_id}",
-        )
-        worker.start()
+            def _worker() -> None:
+                try:
+                    orchestrator = AgentOrchestrator(
+                        llm_provider=provider,
+                        tool_registry=app.state.tool_registry,
+                    )
+                    runner = AgentBenchmarkRunner(orchestrator)
+                    report = runner.run(
+                        ctx,
+                        questions=selected_questions,
+                        on_progress=_on_progress,
+                    )
+                    db.save_benchmark_run(
+                        benchmark_id=report.benchmark_id,
+                        dataset_id=report.dataset_id,
+                        model_name=report.model_name,
+                        total_questions=report.total_questions,
+                        passed_questions=report.passed_questions,
+                        report_payload=report.model_dump(),
+                    )
+                    with app.state.benchmark_jobs_lock:
+                        job = app.state.benchmark_jobs[job_id]
+                        job["status"] = "completed"
+                        job["report"] = report
+                        job["finished_at"] = datetime.now(timezone.utc).isoformat()
+                except Exception as exc:
+                    safe_err = (
+                        exc.message
+                        if isinstance(exc, DomainError)
+                        else "Falha interna durante a execução do benchmark."
+                    )
+                    with app.state.benchmark_jobs_lock:
+                        job = app.state.benchmark_jobs[job_id]
+                        job["status"] = "failed"
+                        job["error"] = safe_err
+                        job["finished_at"] = datetime.now(timezone.utc).isoformat()
+                finally:
+                    app.state.benchmark_semaphore.release()
 
-        return BenchmarkJobStatus(**initial_state)
+            worker = threading.Thread(
+                target=_worker,
+                daemon=True,
+                name=f"benchmark-{job_id}",
+            )
+            worker.start()
+            worker_started = True
+            return BenchmarkJobStatus(**initial_state)
+        finally:
+            if not worker_started:
+                app.state.benchmark_semaphore.release()
 
     @app.get(
         "/api/v1/benchmarks/agent/jobs/{job_id}",
