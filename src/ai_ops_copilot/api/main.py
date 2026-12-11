@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import threading
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -15,8 +15,11 @@ from pydantic import BaseModel, Field
 
 from ai_ops_copilot.agent.orchestration import AgentOrchestrator
 from ai_ops_copilot.agent.runtime import (
+    AnthropicAdapter,
     LLMProvider,
+    LLMSessionVault,
     OllamaAdapter,
+    OpenAICompatibleAdapter,
     create_llm_provider,
 )
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
@@ -28,8 +31,8 @@ from ai_ops_copilot.data.analytics import (
 from ai_ops_copilot.data.generator import generate_synthetic_dataset
 from ai_ops_copilot.data.ingestion import (
     compute_file_sha256,
+    inspect_uploaded_csv_bytes,
     load_orders_csv,
-    validate_uploaded_csv_bytes,
 )
 from ai_ops_copilot.data.validation import validate_orders_dataframe
 from ai_ops_copilot.domain.agent import AgentResponse, ChatMessage
@@ -93,6 +96,21 @@ class BenchmarkRequest(BaseModel):
     limit_per_category: int | None = None
 
 
+class LLMSessionCreateRequest(BaseModel):
+    provider: str = Field(..., min_length=1, max_length=32)
+    model_name: str | None = Field(default=None, max_length=128)
+    api_key: str = Field(..., min_length=1, max_length=512)
+
+
+class LLMSessionCreateResponse(BaseModel):
+    session_token: str
+    provider: str
+    model_name: str
+    key_hint: str
+    expires_at: str
+    ttl_seconds: int = Field(ge=1)
+
+
 class BenchmarkJobStatus(BaseModel):
     job_id: str
     dataset_id: str
@@ -125,10 +143,11 @@ def create_app(
     data_dir: Path | str | None = None,
     artifacts_dir: Path | str | None = None,
     deploy_mode: str | None = None,
+    credential_verifier: Callable[[LLMProvider], None] | None = None,
 ) -> FastAPI:
     resolved_deploy_mode = (deploy_mode or os.getenv("DEPLOY_MODE", "local")).strip().lower()
     is_cloud = resolved_deploy_mode == "cloud"
-    max_upload_bytes = 5 * 1024 * 1024 if is_cloud else 25 * 1024 * 1024
+    max_upload_bytes = 10 * 1024 * 1024 if is_cloud else 25 * 1024 * 1024
     max_upload_rows = 10_000 if is_cloud else 100_000
     max_cached_dfs = 3 if is_cloud else 5
     max_cached_models = 2 if is_cloud else 3
@@ -157,6 +176,8 @@ def create_app(
         keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
     )
     app.state.tool_registry = ToolRegistry()
+    session_ttl = max(10, min(int(os.getenv("LLM_SESSION_TTL_SECONDS", "1200")), 7200))
+    app.state.llm_session_vault = LLMSessionVault(ttl_seconds=session_ttl, max_sessions=200)
     app.state.benchmark_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
     app.state.benchmark_jobs_lock = threading.Lock()
     app.state.validated_df_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
@@ -221,15 +242,38 @@ def create_app(
             app.state.model_pipeline_cache[artifact_path] = pipeline
         return pipeline
 
-    def resolve_request_llm_provider(request: Request) -> LLMProvider:
-        header_provider = (request.headers.get("X-LLM-Provider") or "").strip().lower()
+    def resolve_request_llm_provider(
+        request: Request,
+        *,
+        refresh_ttl: bool = True,
+    ) -> LLMProvider:
+        session_token = (request.headers.get("X-LLM-Session-Token") or "").strip()
         header_model = (request.headers.get("X-LLM-Model") or "").strip() or None
+        if session_token:
+            resolved = app.state.llm_session_vault.resolve_credentials(
+                session_token,
+                refresh_ttl=refresh_ttl,
+            )
+            if resolved is None:
+                raise LLMUnavailableError(
+                    message="Sessão de IA expirada ou revogada. Reconecte sua API Key na barra lateral.",
+                    details={"reason": "session_expired"},
+                )
+            session_provider, stored_model, session_key = resolved
+            return create_llm_provider(
+                provider_name=session_provider,
+                model_name=header_model or stored_model,
+                api_key=session_key,
+                allow_local_ollama=False,
+            )
+
+        header_provider = (request.headers.get("X-LLM-Provider") or "").strip().lower()
         header_api_key = (request.headers.get("X-LLM-API-Key") or "").strip() or None
 
         if not header_provider:
             if is_cloud and isinstance(app.state.llm_provider, OllamaAdapter):
                 raise LLMUnavailableError(
-                    message="Em ambiente cloud, selecione um provedor de IA (Gemini, Claude, OpenAI ou Groq) e informe sua API Key na barra lateral.",
+                    message="Em ambiente cloud, selecione um provedor de IA (Gemini, Claude, OpenAI ou Groq) e conecte sua API Key na barra lateral.",
                     details={"deploy_mode": resolved_deploy_mode},
                 )
             return app.state.llm_provider
@@ -300,25 +344,22 @@ def create_app(
         chunks: list[bytes] = []
         total_read = 0
         chunk_size = 256 * 1024
-        while True:
-            chunk = await file.read(chunk_size)
+        read_cap = max_upload_bytes + 1
+        while total_read < read_cap:
+            chunk = await file.read(min(chunk_size, read_cap - total_read))
             if not chunk:
                 break
-            total_read += len(chunk)
-            if total_read > max_upload_bytes:
-                raise InvalidFileFormatError(
-                    message=f"Arquivo excede o limite máximo permitido de {max_upload_bytes // (1024 * 1024)} MB.",
-                    details={"file_name": file.filename or "", "max_bytes": max_upload_bytes},
-                )
             chunks.append(chunk)
+            total_read += len(chunk)
         content = b"".join(chunks)
 
-        df = validate_uploaded_csv_bytes(
+        df, truncated_by_bytes, truncated_by_rows = inspect_uploaded_csv_bytes(
             content=content,
             filename=file.filename,
             content_type=file.content_type,
             max_bytes=max_upload_bytes,
             max_rows=max_upload_rows,
+            truncate_excess=True,
         )
 
         dataset_id = f"ds_{uuid4().hex[:12]}"
@@ -335,11 +376,27 @@ def create_app(
             file_hash=file_hash,
             total_records=len(df),
         )
+        truncated = truncated_by_bytes or truncated_by_rows
+        warning_msg: str | None = None
+        if truncated:
+            reasons: list[str] = []
+            if truncated_by_bytes:
+                reasons.append(f"tamanho ({max_upload_bytes // (1024 * 1024)} MB)")
+            if truncated_by_rows:
+                reasons.append(f"registros ({max_upload_rows:,} linhas)")
+            warning_msg = (
+                f"Arquivo maior que o limite de {' e '.join(reasons)} para este ambiente: "
+                f"o CSV foi cortado automaticamente e apenas os primeiros {len(df):,} registros válidos foram mantidos."
+            )
         return {
             "dataset_id": dataset_id,
             "status": "created",
             "records": len(df),
             "file_hash": file_hash,
+            "truncated": truncated,
+            "truncated_by_bytes": truncated_by_bytes,
+            "truncated_by_rows": truncated_by_rows,
+            "warning": warning_msg,
         }
 
     @app.get("/api/v1/datasets")
@@ -446,11 +503,57 @@ def create_app(
             model_version=model_meta["model_version"],
         )
 
+    @app.post(
+        "/api/v1/llm/session",
+        status_code=201,
+        response_model=LLMSessionCreateResponse,
+    )
+    def create_llm_session(req: LLMSessionCreateRequest) -> LLMSessionCreateResponse:
+        provider_id = req.provider.strip().lower()
+        if provider_id == "ollama":
+            raise LLMUnavailableError(
+                message="Ollama local não utiliza sessão BYOK com API Key.",
+                details={"provider": "ollama"},
+            )
+        provider = create_llm_provider(
+            provider_name=provider_id,
+            model_name=req.model_name,
+            api_key=req.api_key,
+            allow_local_ollama=False,
+        )
+        if credential_verifier is not None:
+            credential_verifier(provider)
+        elif isinstance(provider, (OpenAICompatibleAdapter, AnthropicAdapter)):
+            provider.verify_credentials()
+
+        created = app.state.llm_session_vault.create_session(
+            provider=provider_id,
+            model_name=provider.model_name,
+            api_key=req.api_key,
+        )
+        return LLMSessionCreateResponse(**created)
+
+    @app.get("/api/v1/llm/session")
+    def get_llm_session(request: Request) -> dict[str, Any]:
+        token = (request.headers.get("X-LLM-Session-Token") or "").strip()
+        if not token:
+            return {"active": False}
+        status = app.state.llm_session_vault.get_session_status(token)
+        if status is None:
+            return {"active": False}
+        return status
+
+    @app.delete("/api/v1/llm/session")
+    def delete_llm_session(request: Request) -> dict[str, bool]:
+        token = (request.headers.get("X-LLM-Session-Token") or "").strip()
+        revoked = app.state.llm_session_vault.revoke_session(token) if token else False
+        return {"revoked": revoked}
+
     @app.get("/api/v1/agent/health")
     def agent_health(request: Request) -> dict[str, Any]:
         header_provider = (request.headers.get("X-LLM-Provider") or "").strip().lower()
         try:
-            provider = resolve_request_llm_provider(request)
+            provider = resolve_request_llm_provider(request, refresh_ttl=False)
             return {
                 "available": provider.health_check(),
                 "model_name": provider.model_name,

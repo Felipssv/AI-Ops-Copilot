@@ -19,7 +19,7 @@ from ai_ops_copilot.domain.datasets import (
     DatasetSourceType,
     DatasetValidationStatus,
 )
-from ai_ops_copilot.domain.exceptions import DatasetNotFoundError
+from ai_ops_copilot.domain.exceptions import DatasetNotFoundError, LLMUnavailableError
 from ai_ops_copilot.domain.ml import ExperimentReport
 from ai_ops_copilot.persistence.database import InMemoryStore
 
@@ -385,6 +385,7 @@ def test_cloud_mode_empty_onboarding_csv_security_and_byok_isolation(
     assert health.status_code == 200
     assert health.json()["deploy_mode"] == "cloud"
     assert health.json()["storage_backend"] == "memory"
+    assert health.json()["max_upload_mb"] == 10.0
     assert client.get("/api/v1/datasets").json() == []
 
     # 2. Sem BYOK configurado, /agent/health em cloud reporta indisponível e Ollama local é bloqueado
@@ -482,3 +483,120 @@ def test_cloud_mode_empty_onboarding_csv_security_and_byok_isolation(
     mem.save_experiment(dummy_report.model_copy(update={"experiment_id": "exp_3"}), "m3", str(p3))
     assert not p1.exists()
     assert p2.exists() and p3.exists()
+
+    # 10. Upload CSV válido acima de 10.000 linhas em modo cloud é cortado automaticamente e retorna aviso explícito
+    header_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+    )
+    big_valid_csv = (
+        header_csv
+        + ("ORD-BIG,2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False\n" * 10005)
+    ).encode("utf-8")
+    cut_resp = client.post(
+        "/api/v1/datasets",
+        files={"file": ("big_valid.csv", big_valid_csv, "text/csv")},
+    )
+    assert cut_resp.status_code == 201
+    cut_body = cut_resp.json()
+    assert cut_body["records"] == 10000
+    assert cut_body["truncated"] is True
+    assert cut_body["truncated_by_rows"] is True
+    assert cut_body["warning"]
+
+
+def test_byok_opaque_session_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("POSTGRES_DSN", raising=False)
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+
+    now_holder = [5000.0]
+
+    def _verifier(provider: Any) -> None:
+        if getattr(provider, "_api_key", "") == "sk-bad-key":
+            raise LLMUnavailableError(
+                message="API Key inválida ou sem permissão.",
+                details={"status_code": 401},
+            )
+
+    app = create_app(
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        deploy_mode="cloud",
+        credential_verifier=_verifier,
+    )
+    app.state.llm_session_vault._clock = lambda: now_holder[0]
+    client = TestClient(app)
+
+    # 1. Ollama local é rejeitado na criação de sessão BYOK
+    r_ollama = client.post(
+        "/api/v1/llm/session",
+        json={"provider": "ollama", "model_name": "qwen2.5:3b", "api_key": "local"},
+    )
+    assert r_ollama.status_code == 503
+
+    # 2. Chave rejeitada pelo provedor não cria token nem entra no cofre
+    r_bad = client.post(
+        "/api/v1/llm/session",
+        json={"provider": "openai", "model_name": "gpt-4o-mini", "api_key": "sk-bad-key"},
+    )
+    assert r_bad.status_code == 503
+    assert app.state.llm_session_vault.active_count() == 0
+
+    # 3. Chave válida cria token opaco sem nunca devolver a API Key na resposta
+    secret_key = "sk-ant-valid-secret-5544"
+    r_ok = client.post(
+        "/api/v1/llm/session",
+        json={
+            "provider": "claude",
+            "model_name": "claude-3-5-haiku-latest",
+            "api_key": secret_key,
+        },
+    )
+    assert r_ok.status_code == 201
+    assert secret_key not in r_ok.text
+    payload = r_ok.json()
+    token = payload["session_token"]
+    assert payload["provider"] == "claude"
+    assert payload["key_hint"] == "...5544"
+    assert secret_key not in token
+
+    # 4. Consulta de status e health check funcionam via X-LLM-Session-Token com isolamento
+    r_status = client.get("/api/v1/llm/session", headers={"X-LLM-Session-Token": token})
+    assert r_status.status_code == 200
+    assert r_status.json()["active"] is True
+    assert secret_key not in r_status.text
+
+    r_health = client.get(
+        "/api/v1/agent/health",
+        headers={"X-LLM-Session-Token": token, "X-LLM-Model": "claude-3-7-sonnet-latest"},
+    )
+    assert r_health.status_code == 200
+    assert r_health.json()["available"] is True
+    assert r_health.json()["provider"] == "claude"
+    assert r_health.json()["model_name"] == "claude-3-7-sonnet-latest"
+
+    # Visitante sem token não herda acesso
+    assert client.get("/api/v1/agent/health").json()["available"] is False
+
+    # 5. Revogação explícita invalida imediatamente
+    r_del = client.delete("/api/v1/llm/session", headers={"X-LLM-Session-Token": token})
+    assert r_del.status_code == 200
+    assert r_del.json()["revoked"] is True
+    assert client.get("/api/v1/llm/session", headers={"X-LLM-Session-Token": token}).json()["active"] is False
+
+    r_health_revoked = client.get("/api/v1/agent/health", headers={"X-LLM-Session-Token": token})
+    assert r_health_revoked.json()["available"] is False
+    assert "expirada ou revogada" in r_health_revoked.json()["reason"].lower()
+
+    # 6. Expiração por TTL invalida sessão automaticamente
+    r_ok2 = client.post(
+        "/api/v1/llm/session",
+        json={"provider": "gemini", "model_name": "gemini-2.5-flash", "api_key": "AIza-valid-9911"},
+    )
+    assert r_ok2.status_code == 201
+    tok2 = r_ok2.json()["session_token"]
+    now_holder[0] += 5000.0
+    assert client.get("/api/v1/llm/session", headers={"X-LLM-Session-Token": tok2}).json()["active"] is False
+    assert client.get("/api/v1/agent/health", headers={"X-LLM-Session-Token": tok2}).json()["available"] is False
