@@ -10,12 +10,14 @@ from ai_ops_copilot.agent.runtime.llm_provider import (
     OpenAICompatibleAdapter,
     create_llm_provider,
 )
+from ai_ops_copilot.agent.runtime.session_vault import LLMSessionVault
 
 __all__ = [
     "ALLOWED_LLM_PROVIDERS",
     "AnthropicAdapter",
     "DEFAULT_PROVIDER_MODELS",
     "LLMProvider",
+    "LLMSessionVault",
     "MockLLMProvider",
     "OllamaAdapter",
     "OpenAICompatibleAdapter",
