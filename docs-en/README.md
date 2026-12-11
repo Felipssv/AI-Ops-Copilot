@@ -2,42 +2,53 @@
 
 > 🇧🇷 [Ler em Português](../README.md)
 
-A 100% local application for **operational delivery analytics, leak-free supervised Machine Learning delay-risk prediction, and a grounded local LLM analytical agent**.
+A modular application for **operational delivery analytics, leak-free supervised Machine Learning delay-risk prediction, and a grounded analytical AI agent (local LLM via Ollama or cloud BYOK)**.
 
-> **Current Status:** Phases 0–5 Completed (12-Column Data Schema + 43.8k Kaggle Adapter, 6-Algorithm + Baseline ML Benchmark, Local Ollama Agent with Structured JSON & Factual Fidelity Guard, Async Benchmark Jobs, PostgreSQL, FastAPI, and Streamlit)  
-> **Automated Test Suite:** 26 passing tests (`tests/unit`, `tests/integration`, `tests/end_to_end`)  
-> **Agent Benchmark (Local Ollama `qwen2.5:3b` on CPU):** **100.0% (30/30)** | Evidence Traceability: **100%** | Limitation Recognition: **100%** | Errors: **0** | Avg Latency: **14.82 s**
+> **Current Branch (`upload-on-render`):** Cloud/Render-ready mode (optional FIFO in-memory persistence with no database required, hardened CSV upload up to **10 MB / 10,000 rows** with safe truncation and explicit warnings, multi-provider **BYOK** with **opaque session tokens + Fernet RAM encryption + sliding TTL**, zero `localStorage`).  
+> **Consolidated Baseline (`main`):** Phases 0–5 Completed (12-Column Schema + 43.8k Kaggle ETL Adapter, 6-Algorithm + Baseline ML Comparison, Local Ollama Agent with Structured JSON & Factual Fidelity Guard, Async Benchmark Jobs, PostgreSQL, FastAPI, and Streamlit).  
+> **Automated Test Suite:** **33 passing tests** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Local Agent Benchmark (`qwen2.5:3b` on CPU):** **100.0% (30/30)**
 
 ---
 
 ## Overview
 
-**AI Ops Copilot** is an AI Engineering portfolio project built around one core principle: **probabilistic models (ML and LLMs) must operate inside software systems governed by deterministic rules, explicit contracts, and empirical validation**.
+**AI Ops Copilot** is an AI Engineering project built around one core principle: **probabilistic models (ML and LLMs) must operate inside software systems governed by deterministic rules, explicit contracts, and empirical validation**.
 
-Key capabilities:
-1. **Data Engineering & Quality:** Reproducible synthetic order generator (`random_seed = 42`), real-world Kaggle ETL adapter (`43,862` orders with 5 city-centroid geographic regions), 12-column schema (`region`, `order_category` [`meal`, `snack`, `drinks`, `buffet`], `vehicle_type`, `weather_condition`), 6-rule vectorized validator, and deterministic analytics across 7 grouping dimensions.
-2. **Supervised Machine Learning:** Strictly leak-free binary delay-risk classification (`is_late`) using 10 $t_0$ features, comparing `dummy_baseline` against 6 classifiers (`LogisticRegression`, `RandomForest`, `HistGradientBoosting`, `KNN`, `XGBoost`, `CatBoost`) selected by `PR-AUC (Val)` with overfitting and multi-seed stability dashboards.
-3. **Local LLM Analytical Agent:** Local Ollama (`127.0.0.1`) integration with **grammar-constrained Structured JSON Schema**, closed 4-tool allowlist (`get_overview`, `compare_groups`, `predict_delay_risk`, `get_model_evaluation`), `Context Resolver`, `Time Resolver`, `QueryFunnel` (`SELECT` + `WHERE` + `GROUP BY`), `Result Slicer`, protocol self-correction (`CA-AGENT-02`), and a **deterministic factual fidelity guard** against label swaps.
-4. **Scientific Evaluation (Async Benchmark):** Reproducible 30-question benchmark across 5 categories executed asynchronously in FastAPI (`POST/GET /api/v1/benchmarks/agent/jobs`) with live Streamlit progress polling (`@st.fragment`) and PostgreSQL `JSONB` persistence.
+Key capabilities on this branch (`upload-on-render`):
+1. **Data Engineering, Security & Quality:**
+   - Reproducible synthetic order generator (`random_seed = 42`), official 12-column schema, Kaggle ETL adapter (`43,862` orders), and **empty-state cloud onboarding** (zero pre-seeded data, zero `localStorage`, downloadable 12-column CSV template).
+   - **Hardened CSV Upload (`inspect_uploaded_csv_bytes`):** blocks bad extensions, path traversal, disallowed MIME types, null bytes, disguised binary/script signatures (`MZ`, ELF, ZIP, PDF, HTML, PHP, shebang), duplicate headers, column bombs (>50 columns), oversized cells (>128 chars), HTML/XSS payloads, and formula injection across **all 12 columns** (including numeric columns and `is_late`), while stripping extra columns silently.
+   - **Safe Automatic Truncation:** valid CSV files exceeding **10 MB** or **10,000 rows** in cloud mode (`25 MB` / `100,000` local) are truncated cleanly at the last complete newline and return an explicit warning in the API and Streamlit UI.
+2. **Supervised Machine Learning:**
+   - Strictly leak-free binary delay-risk pipeline (`is_late`) using 10 $t_0$ features, comparing `dummy_baseline` against 6 classifiers (`LogisticRegression`, `RandomForest`, `HistGradientBoosting`, `KNN`, `XGBoost`, `CatBoost`) selected by `PR-AUC (Val)`.
+   - `.joblib` artifacts confined to `artifacts/models/`, with concurrency semaphores and `n_jobs=1` in cloud mode to prevent CPU/RAM exhaustion.
+3. **Hybrid AI Agent (Local Ollama or Ephemeral Cloud BYOK):**
+   - **Local Mode:** Ollama (`127.0.0.1`) with grammar-constrained **Structured JSON Schema** decoding.
+   - **Cloud / BYOK Mode (`Gemini`, `Claude`, `OpenAI`, `Groq`):** users enter their API Key once in **"Validar e Conectar"**; FastAPI verifies the credential against `/v1/models`, seals it in RAM with **Fernet** (`LLMSessionVault`), immediately clears the browser input (`clear_on_submit=True`), and issues a temporary **opaque token (`X-LLM-Session-Token`)** with **sliding TTL** (default 20 min) and explicit revocation.
+   - **Deterministic Agent Scaffolding:** closed 4-tool allowlist (`get_overview`, `compare_groups`, `predict_delay_risk`, `get_model_evaluation`), `Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, protocol self-correction (`CA-AGENT-02`), and factual fidelity guard against label swaps.
+4. **Adaptive Persistence & Async Evaluation:**
+   - Automatically uses **PostgreSQL** when `POSTGRES_DSN` is available, or thread-safe **`InMemoryStore`** with FIFO eviction (deleting old CSVs and `.joblib` files from disk) in DB-free deployments such as Render Free.
 
 ---
 
 ## Engineering Documentation (`docs-en/`)
 
+- [**`upload-on-render` Branch Report & Open Issues (`docs-en/render_branch_report.md`)**](render_branch_report.md)  
+  13-commit history, BYOK opaque session vault architecture, upload/API/ML hardening, resolved bugs, and **open issues** (including the Gemini `gemini-2.5-flash` HTTP 404 deprecation and pending `Dockerfile` tasks).
 - [**Requirements Specification & Acceptance Criteria (`docs-en/requirements.md`)**](requirements.md)  
-  MVP scope, Business Rules (`RN-01`–`RN-10`), Functional/Non-Functional Requirements, and Acceptance Criteria.
+  Consolidated scope, Business Rules (`RN-01`–`RN-10`), Functional/Non-Functional Requirements, and Branch DoD.
 - [**Software Architecture & Technical Contracts (`docs-en/architecture.md`)**](architecture.md)  
-  Python Modular Monolith, Mermaid layer/sequence/ML diagrams, REST `/api/v1` contracts, closed 4-tool catalog, and ADRs (`ADR-01`–`ADR-07`).
+  Python Modular Monolith, REST `/api/v1` contracts (including `/llm/session` and `/health`), adaptive persistence, closed 4-tool catalog, and ADRs (`ADR-01`–`ADR-09`).
 - [**Data Dictionary & Delay Rules (`docs-en/data_dictionary.md`)**](data_dictionary.md)  
-  Formal delay equation ($T_{\text{actual}} > T_{\text{promised}} + 5$), 12-column schema, derived features, leakage policy, 6-rule validation, and Kaggle ETL adapter.
+  Formal delay equation, 12-column schema, leakage policy, Level 0 upload security + Level 2 validation rules, and Kaggle ETL adapter.
 - [**ML Experiments & Parameterization (`docs-en/ml_experiments.md`)**](ml_experiments.md)  
-  `PR-AUC (Val)` champion selection, 7-model catalog, fixed contracts vs. experiment variables, multi-seed stability, and Ollama runtime configuration.
+  `PR-AUC (Val)` champion selection, 7-model catalog, 10 $t_0$ features, cloud safety (`n_jobs=1`), and Local + BYOK runtime parameters.
 - [**Metrics Catalog & Agent Evaluation (`docs-en/agent_evaluation.md`)**](agent_evaluation.md)  
-  Explicit metrics, 7 dimensions, temporal formats, `Result Slicer`, and the complete **11-stage empirical evolution from 60.0% to 100.0% (30/30)** including A/B performance findings.
+  Explicit metrics, 7 dimensions, temporal formats, `Result Slicer`, 11-stage evolution (**60.0% -> 100.0%**), and `upload-on-render` BYOK extension notes.
 
 ---
 
-## Consolidated Agent Benchmark Results (`qwen2.5:3b` Local CPU)
+## Consolidated Local Benchmark Results (`qwen2.5:3b` on CPU)
 
 | Category | Total | Passed | Pass Rate | Evidence Traceability (`CA-AGENT-02`) | Limitation Recognition | Avg Latency |
 |---|---:|---:|---:|---:|---:|---:|
@@ -48,45 +59,41 @@ Key capabilities:
 | `invalid_or_ambiguous` | 5 | 5 | **100.0%** | 100.0% | 100.0% | 8,697 ms |
 | **Overall** | **30** | **30** | **100.0%** | **100.0%** | **100.0%** | **14,816 ms** |
 
-> Avg CPU latency: **14.82 s/question** (P95: **31.47 s**) | **0 execution errors** (with persistent `httpx.Client` Keep-Alive, `keep_alive="30m"`, `num_ctx=4096`, single constant JSON Schema, and in-memory API dataset/model cache).
-
 ---
 
-## Running Locally
+## Running Locally & Simulating Cloud Mode
 
-### 1. Prerequisites
-- **Python 3.11+**
-- **PostgreSQL** running locally (with database `ai_ops_copilot`)
-- **Ollama** (optional for Data/Analytics/ML; required for Agent Chat & Benchmark):
-  ```bash
-  ollama pull qwen2.5:3b
-  ```
-
-### 2. Setup Environment
-```bash
+### 1. Setup Environment
+```powershell
 git clone https://github.com/Felipssv/AI-Ops-Copilot.git
 cd AI-Ops-Copilot
+git checkout upload-on-render
 
 python -m venv venv
-# Windows PowerShell:
 .\venv\Scripts\Activate.ps1
-# Linux / macOS:
-# source venv/bin/activate
 
 pip install -r requirements.txt
 pip install -e . --no-deps
-cp .env.example .env
 ```
 
-### 3. Launch API + Dashboard Together
-```bash
-python scripts/run_app.py
+### 2. Run in Standard Local Mode (Ollama + optional PostgreSQL)
+```powershell
+.\venv\Scripts\python.exe scripts\run_app.py
 ```
-- **Streamlit Dashboard:** `http://localhost:8501`
+- **Streamlit Dashboard:** `http://127.0.0.1:8501`
 - **FastAPI Swagger Docs:** `http://127.0.0.1:8000/docs`
 
-### 4. Run Automated Tests
-```bash
-pytest -v
+### 3. Simulate Cloud / Render Mode Locally (No DB + BYOK Opaque Sessions)
+```powershell
+$env:DEPLOY_MODE = "cloud"
+$env:STORAGE_BACKEND = "memory"
+$env:LLM_SESSION_TTL_SECONDS = "1200" # default 20 min; e.g. "20" to test fast expiration
+.\venv\Scripts\python.exe scripts\run_app.py
 ```
-*(Tests use `MockLLMProvider` and in-memory fakes — no live Ollama or PostgreSQL required.)*
+> **Note on `Dockerfile`:** container packaging for Render is intentionally deferred to the final phase of this branch after live BYOK operational testing.
+
+### 4. Run Automated Tests (`pytest`)
+```powershell
+.\venv\Scripts\pytest.exe -v
+```
+*(**33 passing tests** using `MockLLMProvider`, `httpx.MockTransport`, and in-memory stores — no live Ollama, PostgreSQL, or real API keys required.)*
