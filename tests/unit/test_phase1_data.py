@@ -8,10 +8,15 @@ from ai_ops_copilot.data.generator import (
     generate_synthetic_dataset,
     generate_synthetic_orders_df,
 )
-from ai_ops_copilot.data.ingestion import load_orders_csv, validate_uploaded_csv_bytes
+from ai_ops_copilot.data.ingestion import (
+    inspect_uploaded_csv_bytes,
+    load_orders_csv,
+    validate_uploaded_csv_bytes,
+)
 from ai_ops_copilot.data.validation import validate_orders_dataframe
 from ai_ops_copilot.domain.datasets import QualityIssueCode, SyntheticDatasetConfig
 from ai_ops_copilot.domain.exceptions import InvalidFileFormatError
+from ai_ops_copilot.domain.orders import REQUIRED_ORDER_COLUMNS
 
 def test_ca_data_01_synthetic_reproducibility(tmp_path: Path) -> None:
     config = SyntheticDatasetConfig(
@@ -127,3 +132,89 @@ def test_upload_csv_security_validation() -> None:
     ).encode("utf-8")
     with pytest.raises(InvalidFileFormatError):
         validate_uploaded_csv_bytes(two_rows_csv, filename="many_rows.csv", max_rows=1)
+
+    # 7. Rejeita fórmula/script/texto em colunas numéricas ou booleanas e célula gigante em qualquer coluna
+    bad_numeric_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+        "ORD-1,2026-01-01T12:00:00,central,meal,motorcycle,sunny,\"=CMD|'/C calc'!A0\",15,20,16,21,False\n"
+    ).encode("utf-8")
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(bad_numeric_csv, filename="bad_num.csv", content_type="text/csv")
+
+    bad_bool_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+        "ORD-1,2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,<script>alert(1)</script>\n"
+    ).encode("utf-8")
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(bad_bool_csv, filename="bad_bool.csv", content_type="text/csv")
+
+    huge_cell = "A" * 200
+    huge_cell_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+        f"{huge_cell},2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False\n"
+    ).encode("utf-8")
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(huge_cell_csv, filename="huge_cell.csv", content_type="text/csv")
+
+    # 8. Rejeita cabeçalhos duplicados
+    dup_header_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late,order_id\n"
+        "ORD-1,2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False,ORD-2\n"
+    ).encode("utf-8")
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(dup_header_csv, filename="dup.csv", content_type="text/csv")
+
+    # 9. Coluna extra no meio das 12 é descartada silenciosamente sem vazar para o DataFrame
+    mid_extra_csv = (
+        "order_id,created_at,fake_mid,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+        "ORD-1,2026-01-01T12:00:00,=CMD|'/C calc'!A0,central,meal,motorcycle,sunny,100.0,15,20,16,21,False\n"
+    ).encode("utf-8")
+    df_mid = validate_uploaded_csv_bytes(mid_extra_csv, filename="mid_extra.csv", content_type="text/csv")
+    assert list(df_mid.columns) == list(REQUIRED_ORDER_COLUMNS)
+    assert "fake_mid" not in df_mid.columns
+
+    # 10. Modo de corte seguro (truncate_excess=True) corta por linhas ou bytes na fronteira de linha sem aceitar binários
+    header_line = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+    )
+    row_line = "ORD-{i},2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False\n"
+    five_rows = (header_line + "".join(row_line.format(i=i) for i in range(1, 6))).encode("utf-8")
+
+    df_cut_rows, cut_bytes, cut_rows = inspect_uploaded_csv_bytes(
+        five_rows,
+        filename="five.csv",
+        content_type="text/csv",
+        max_rows=2,
+        truncate_excess=True,
+    )
+    assert len(df_cut_rows) == 2
+    assert cut_bytes is False
+    assert cut_rows is True
+
+    byte_cap = len((header_line + row_line.format(i=1) + row_line.format(i=2)).encode("utf-8")) + 15
+    df_cut_bytes, cut_bytes_2, cut_rows_2 = inspect_uploaded_csv_bytes(
+        five_rows,
+        filename="five_bytes.csv",
+        content_type="text/csv",
+        max_bytes=byte_cap,
+        max_rows=10,
+        truncate_excess=True,
+    )
+    assert len(df_cut_bytes) == 2
+    assert cut_bytes_2 is True
+    assert cut_rows_2 is False
+
+    with pytest.raises(InvalidFileFormatError):
+        inspect_uploaded_csv_bytes(
+            b"MZ\x90\x00" + b"A" * 500,
+            filename="huge_exe.csv",
+            content_type="text/csv",
+            max_bytes=100,
+            truncate_excess=True,
+        )

@@ -42,7 +42,24 @@ _TEXT_COLUMNS_TO_SANITIZE = (
     "weather_condition",
 )
 
+_NUMERIC_COLUMNS = (
+    "order_value",
+    "estimated_prep_minutes",
+    "estimated_delivery_minutes",
+    "actual_prep_minutes",
+    "actual_delivery_minutes",
+)
+
+_BOOLEAN_COLUMNS = ("is_late",)
+
+_ALLOWED_BOOL_TOKENS = frozenset(
+    {"true", "false", "1", "0", "1.0", "0.0", "yes", "no", "sim", "nao", "não"}
+)
+
+_MAX_CELL_LENGTH = 128
+
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_NUMERIC_FORBIDDEN_PREFIXES = ("=", "+", "@", "\t", "\r")
 
 
 def compute_file_sha256(file_path: Path | str) -> str:
@@ -72,36 +89,64 @@ def _validate_orders_dataframe_structure(df: pd.DataFrame, file_label: str) -> p
 
 
 def _check_csv_injection_and_scripts(df: pd.DataFrame, file_label: str) -> None:
-    """Bloqueia fórmulas de planilha (=, +, -, @) e payloads XSS (<script, javascript:) em campos textuais."""
-    for col in _TEXT_COLUMNS_TO_SANITIZE:
+    """Bloqueia fórmulas, XSS/HTML, células gigantes e tipos malformados em TODAS as 12 colunas oficiais."""
+    for col in REQUIRED_ORDER_COLUMNS:
         if col not in df.columns:
             continue
         series = df[col].dropna().astype(str).str.strip()
+        series = series[series != ""]
         if series.empty:
             continue
-        first_chars = series.str[:1]
-        if first_chars.isin(_FORMULA_PREFIXES).any():
+
+        if (series.str.len() > _MAX_CELL_LENGTH).any():
             raise InvalidFileFormatError(
-                message=f"Conteúdo potencialmente malicioso detectado na coluna '{col}' (injeção de fórmula).",
+                message=f"Célula excede o limite máximo de {_MAX_CELL_LENGTH} caracteres na coluna '{col}'.",
                 details={"file_name": file_label, "column": col},
             )
+
         lowered = series.str.lower()
-        if lowered.str.contains(r"<script|javascript:", regex=True).any():
+        if lowered.str.contains(r"<script|javascript:|</?[a-z][^>]*>", regex=True).any():
             raise InvalidFileFormatError(
-                message=f"Conteúdo de script não permitido detectado na coluna '{col}'.",
+                message=f"Conteúdo de script ou HTML não permitido detectado na coluna '{col}'.",
                 details={"file_name": file_label, "column": col},
             )
 
+        first_chars = series.str[:1]
+        if col in _TEXT_COLUMNS_TO_SANITIZE:
+            if first_chars.isin(_FORMULA_PREFIXES).any():
+                raise InvalidFileFormatError(
+                    message=f"Conteúdo potencialmente malicioso detectado na coluna '{col}' (injeção de fórmula).",
+                    details={"file_name": file_label, "column": col},
+                )
+        elif col in _NUMERIC_COLUMNS:
+            if first_chars.isin(_NUMERIC_FORBIDDEN_PREFIXES).any() or pd.to_numeric(series, errors="coerce").isna().any():
+                raise InvalidFileFormatError(
+                    message=f"Valor não numérico ou potencialmente malicioso detectado na coluna numérica '{col}'.",
+                    details={"file_name": file_label, "column": col},
+                )
+        elif col in _BOOLEAN_COLUMNS:
+            if not lowered.isin(_ALLOWED_BOOL_TOKENS).all():
+                raise InvalidFileFormatError(
+                    message=f"Valor inválido detectado na coluna booleana '{col}'.",
+                    details={"file_name": file_label, "column": col},
+                )
 
-def validate_uploaded_csv_bytes(
+
+def inspect_uploaded_csv_bytes(
     content: bytes,
     filename: str | None,
     content_type: str | None = None,
     max_bytes: int = 10 * 1024 * 1024,
     max_rows: int = 50_000,
     max_columns: int = 50,
-) -> pd.DataFrame:
-    """Valida extensão, assinatura binária, tamanho, UTF-8, schema e injecções antes de gravar no disco."""
+    *,
+    truncate_excess: bool = False,
+) -> tuple[pd.DataFrame, bool, bool]:
+    """Valida extensão, assinatura binária, tamanho, UTF-8, schema e injecções antes de gravar no disco.
+
+    Quando ``truncate_excess=True``, arquivos CSV válidos que excedam ``max_bytes`` ou ``max_rows``
+    são cortados de forma segura (na fronteira da última linha completa) em vez de rejeitados.
+    """
     safe_name = (filename or "").strip()
     if not safe_name or ".." in safe_name or "/" in safe_name or "\\" in safe_name:
         raise InvalidFileFormatError(
@@ -126,17 +171,6 @@ def validate_uploaded_csv_bytes(
             message="O arquivo CSV enviado está vazio.",
             details={"file_name": safe_name},
         )
-    if len(content) > max_bytes:
-        raise InvalidFileFormatError(
-            message=f"Arquivo excede o limite máximo permitido de {max_bytes // (1024 * 1024)} MB.",
-            details={"file_name": safe_name, "size_bytes": len(content), "max_bytes": max_bytes},
-        )
-
-    if b"\x00" in content:
-        raise InvalidFileFormatError(
-            message="Arquivo rejeitado: contém bytes nulos binários incompatíveis com CSV UTF-8.",
-            details={"file_name": safe_name},
-        )
 
     head_lower = content[:64].lstrip().lower()
     for magic in _FORBIDDEN_MAGIC_PREFIXES:
@@ -145,6 +179,29 @@ def validate_uploaded_csv_bytes(
                 message="Arquivo rejeitado: assinatura binária ou de script malicioso incompatível com CSV.",
                 details={"file_name": safe_name},
             )
+
+    truncated_by_bytes = False
+    if len(content) > max_bytes:
+        if not truncate_excess:
+            raise InvalidFileFormatError(
+                message=f"Arquivo excede o limite máximo permitido de {max(1, max_bytes // (1024 * 1024))} MB.",
+                details={"file_name": safe_name, "size_bytes": len(content), "max_bytes": max_bytes},
+            )
+        sliced = content[:max_bytes]
+        last_nl = sliced.rfind(b"\n")
+        if last_nl <= 0:
+            raise InvalidFileFormatError(
+                message="Arquivo excede o limite de tamanho sem quebras de linha válidas para corte seguro.",
+                details={"file_name": safe_name, "max_bytes": max_bytes},
+            )
+        content = sliced[:last_nl]
+        truncated_by_bytes = True
+
+    if b"\x00" in content:
+        raise InvalidFileFormatError(
+            message="Arquivo rejeitado: contém bytes nulos binários incompatíveis com CSV UTF-8.",
+            details={"file_name": safe_name},
+        )
 
     try:
         decoded_text = content.decode("utf-8-sig")
@@ -173,6 +230,11 @@ def validate_uploaded_csv_bytes(
             message=f"O arquivo CSV excede o limite máximo permitido de {max_columns} colunas.",
             details={"file_name": safe_name, "columns": len(header), "max_columns": max_columns},
         )
+    if len(set(header)) != len(header):
+        raise InvalidFileFormatError(
+            message="O arquivo CSV contém colunas duplicadas no cabeçalho.",
+            details={"file_name": safe_name},
+        )
     missing_cols = [col for col in REQUIRED_ORDER_COLUMNS if col not in header]
     if missing_cols:
         raise InvalidFileFormatError(
@@ -193,12 +255,38 @@ def validate_uploaded_csv_bytes(
         ) from exc
 
     _validate_orders_dataframe_structure(df, safe_name)
+    truncated_by_rows = False
     if len(df) > max_rows:
-        raise InvalidFileFormatError(
-            message=f"O dataset excede o limite máximo de {max_rows} registros permitido neste ambiente.",
-            details={"file_name": safe_name, "rows": len(df), "max_rows": max_rows},
-        )
+        if not truncate_excess:
+            raise InvalidFileFormatError(
+                message=f"O dataset excede o limite máximo de {max_rows} registros permitido neste ambiente.",
+                details={"file_name": safe_name, "rows": len(df), "max_rows": max_rows},
+            )
+        df = df.iloc[:max_rows].copy()
+        truncated_by_rows = True
+
     _check_csv_injection_and_scripts(df, safe_name)
+    return df, truncated_by_bytes, truncated_by_rows
+
+
+def validate_uploaded_csv_bytes(
+    content: bytes,
+    filename: str | None,
+    content_type: str | None = None,
+    max_bytes: int = 10 * 1024 * 1024,
+    max_rows: int = 50_000,
+    max_columns: int = 50,
+) -> pd.DataFrame:
+    """Valida estritamente bytes CSV enviados (sem truncamento)."""
+    df, _, _ = inspect_uploaded_csv_bytes(
+        content=content,
+        filename=filename,
+        content_type=content_type,
+        max_bytes=max_bytes,
+        max_rows=max_rows,
+        max_columns=max_columns,
+        truncate_excess=False,
+    )
     return df
 
 
