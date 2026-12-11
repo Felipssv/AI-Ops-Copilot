@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any, Protocol
 
 import httpx
@@ -8,6 +9,40 @@ from ai_ops_copilot.domain.exceptions import LLMUnavailableError
 from ai_ops_copilot.domain.orders import OrderCategory, Region, VehicleType, WeatherCondition
 
 _ALLOWED_LOCAL_PREFIXES = ("http://127.0.0.1", "http://localhost")
+
+ALLOWED_LLM_PROVIDERS: tuple[str, ...] = ("ollama", "gemini", "claude", "openai", "groq")
+
+DEFAULT_PROVIDER_MODELS: dict[str, str] = {
+    "ollama": "qwen2.5:3b",
+    "gemini": "gemini-2.5-flash",
+    "claude": "claude-3-5-haiku-latest",
+    "openai": "gpt-4o-mini",
+    "groq": "llama-3.3-70b-versatile",
+}
+
+_OPENAI_COMPAT_ENDPOINTS: dict[str, str] = {
+    "openai": "https://api.openai.com/v1/chat/completions",
+    "groq": "https://api.groq.com/openai/v1/chat/completions",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+}
+
+_ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages"
+
+
+def _extract_json_payload(raw_text: str) -> str:
+    """Remove cercas Markdown (```json ... ```) caso o modelo retorne JSON envelopado."""
+    cleaned = raw_text.strip()
+    fence_match = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        return fence_match.group(1).strip()
+    return cleaned
+
+
+def _sanitize_error_reason(exc: Exception, secret: str) -> str:
+    msg = str(exc)
+    if secret and secret in msg:
+        msg = msg.replace(secret, "***")
+    return msg
 
 
 def build_ollama_turn_json_schema() -> dict[str, Any]:
@@ -288,3 +323,206 @@ class MockLLMProvider:
         if not self._responses:
             raise RuntimeError("MockLLMProvider sem respostas restantes na fila.")
         return self._responses.pop(0)
+
+
+class OpenAICompatibleAdapter:
+    """Adaptador BYOK efêmero para APIs compatíveis com OpenAI Chat Completions (Gemini, OpenAI, Groq)."""
+
+    def __init__(
+        self,
+        provider_name: str,
+        api_key: str,
+        model_name: str | None = None,
+        timeout_seconds: float = 60.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        normalized_provider = provider_name.strip().lower()
+        if normalized_provider not in _OPENAI_COMPAT_ENDPOINTS:
+            raise LLMUnavailableError(
+                message=f"Provedor compatível não permitido: '{provider_name}'.",
+                details={"allowed_providers": sorted(_OPENAI_COMPAT_ENDPOINTS)},
+            )
+        clean_key = (api_key or "").strip()
+        if not clean_key:
+            raise LLMUnavailableError(
+                message=f"Informe uma API Key válida para utilizar o provedor '{normalized_provider}'.",
+                details={"provider": normalized_provider},
+            )
+        self.provider_name = normalized_provider
+        self.endpoint_url = _OPENAI_COMPAT_ENDPOINTS[normalized_provider]
+        self.model_name = (model_name or "").strip() or DEFAULT_PROVIDER_MODELS[normalized_provider]
+        self._api_key = clean_key
+        self._timeout_seconds = timeout_seconds
+        self._transport = transport
+
+    def health_check(self) -> bool:
+        return bool(self._api_key)
+
+    def generate_turn(self, messages: list[dict[str, str]]) -> LLMTurnResponse:
+        payload: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": messages,
+            "temperature": 0.0,
+            "response_format": {"type": "json_object"},
+        }
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            with httpx.Client(timeout=self._timeout_seconds, transport=self._transport) as client:
+                resp = client.post(self.endpoint_url, json=payload, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as exc:
+            status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            raise LLMUnavailableError(
+                message=f"Falha ao consultar o provedor '{self.provider_name}'. Verifique sua API Key e cota.",
+                details={
+                    "provider": self.provider_name,
+                    "status_code": status_code,
+                    "reason": _sanitize_error_reason(exc, self._api_key),
+                },
+            ) from exc
+
+        try:
+            raw_content = data["choices"][0]["message"]["content"]
+            return LLMTurnResponse.model_validate_json(_extract_json_payload(raw_content))
+        except Exception as exc:
+            raise LLMUnavailableError(
+                message=f"Resposta inválida retornada por '{self.provider_name}'.",
+                details={
+                    "provider": self.provider_name,
+                    "reason": _sanitize_error_reason(exc, self._api_key),
+                },
+            ) from exc
+
+
+class AnthropicAdapter:
+    """Adaptador BYOK efêmero para Anthropic Claude (/v1/messages)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str | None = None,
+        timeout_seconds: float = 60.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        clean_key = (api_key or "").strip()
+        if not clean_key:
+            raise LLMUnavailableError(
+                message="Informe uma API Key válida para utilizar o provedor 'claude'.",
+                details={"provider": "claude"},
+            )
+        self.provider_name = "claude"
+        self.endpoint_url = _ANTHROPIC_ENDPOINT
+        self.model_name = (model_name or "").strip() or DEFAULT_PROVIDER_MODELS["claude"]
+        self._api_key = clean_key
+        self._timeout_seconds = timeout_seconds
+        self._transport = transport
+
+    def health_check(self) -> bool:
+        return bool(self._api_key)
+
+    def generate_turn(self, messages: list[dict[str, str]]) -> LLMTurnResponse:
+        system_parts: list[str] = []
+        chat_messages: list[dict[str, str]] = []
+        for msg in messages:
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            if role == "system":
+                system_parts.append(content)
+            else:
+                chat_messages.append({"role": role, "content": content})
+
+        system_prompt = "\n\n".join(system_parts)
+        if system_prompt:
+            system_prompt = (
+                f"{system_prompt}\n\n"
+                "Responda EXCLUSIVAMENTE com um objeto JSON válido seguindo LLMTurnResponse, sem texto fora do JSON."
+            )
+        if not chat_messages:
+            chat_messages.append({"role": "user", "content": "Responda em JSON."})
+
+        payload: dict[str, Any] = {
+            "model": self.model_name,
+            "max_tokens": 1024,
+            "temperature": 0.0,
+            "messages": chat_messages,
+        }
+        if system_prompt:
+            payload["system"] = system_prompt
+
+        headers = {
+            "x-api-key": self._api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+        try:
+            with httpx.Client(timeout=self._timeout_seconds, transport=self._transport) as client:
+                resp = client.post(self.endpoint_url, json=payload, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as exc:
+            status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            raise LLMUnavailableError(
+                message="Falha ao consultar o provedor 'claude'. Verifique sua API Key e cota.",
+                details={
+                    "provider": "claude",
+                    "status_code": status_code,
+                    "reason": _sanitize_error_reason(exc, self._api_key),
+                },
+            ) from exc
+
+        try:
+            blocks = data.get("content", [])
+            text_block = next(
+                (b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"),
+                "",
+            )
+            return LLMTurnResponse.model_validate_json(_extract_json_payload(text_block))
+        except Exception as exc:
+            raise LLMUnavailableError(
+                message="Resposta inválida retornada por 'claude'.",
+                details={
+                    "provider": "claude",
+                    "reason": _sanitize_error_reason(exc, self._api_key),
+                },
+            ) from exc
+
+
+def create_llm_provider(
+    provider_name: str,
+    model_name: str | None = None,
+    api_key: str | None = None,
+    *,
+    allow_local_ollama: bool = True,
+    ollama_fallback: LLMProvider | None = None,
+) -> LLMProvider:
+    """Instancia o provedor de LLM autorizado pela allowlist (local Ollama ou BYOK em nuvem)."""
+    normalized = (provider_name or "").strip().lower()
+    if normalized not in ALLOWED_LLM_PROVIDERS:
+        raise LLMUnavailableError(
+            message=f"Provedor de IA '{provider_name}' não permitido.",
+            details={"allowed_providers": list(ALLOWED_LLM_PROVIDERS)},
+        )
+
+    resolved_model = (model_name or "").strip() or DEFAULT_PROVIDER_MODELS[normalized]
+    if normalized == "ollama":
+        if not allow_local_ollama:
+            raise LLMUnavailableError(
+                message="Ollama local não está acessível a partir do servidor em nuvem. Selecione um provedor com API Key (Gemini, Claude, OpenAI ou Groq) ou execute o projeto localmente.",
+                details={"provider": "ollama"},
+            )
+        if ollama_fallback is not None and ollama_fallback.model_name == resolved_model:
+            return ollama_fallback
+        return OllamaAdapter(model_name=resolved_model)
+
+    if normalized == "claude":
+        return AnthropicAdapter(api_key=api_key or "", model_name=resolved_model)
+
+    return OpenAICompatibleAdapter(
+        provider_name=normalized,
+        api_key=api_key or "",
+        model_name=resolved_model,
+    )

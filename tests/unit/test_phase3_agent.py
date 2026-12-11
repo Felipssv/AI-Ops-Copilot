@@ -1,5 +1,8 @@
 from datetime import datetime
 
+import json
+
+import httpx
 import pytest
 
 from ai_ops_copilot.agent.orchestration import (
@@ -10,7 +13,13 @@ from ai_ops_copilot.agent.orchestration import (
     resolve_time_expression,
     slice_tool_result_for_llm,
 )
-from ai_ops_copilot.agent.runtime import MockLLMProvider
+from ai_ops_copilot.agent.runtime import (
+    ALLOWED_LLM_PROVIDERS,
+    AnthropicAdapter,
+    MockLLMProvider,
+    OpenAICompatibleAdapter,
+    create_llm_provider,
+)
 from ai_ops_copilot.agent.runtime.llm_provider import build_ollama_turn_json_schema
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.data.generator import generate_synthetic_orders_df
@@ -609,3 +618,98 @@ def test_full_cycle_total_minutes_and_speed_polarity() -> None:
     assert build_query_funnel("Qual categoria possui o maior tempo médio de preparo real?").requested_metrics == ["avg_prep_minutes"]
     assert build_query_funnel("Qual região tem o maior tempo médio de entrega real?").requested_metrics == ["avg_delivery_minutes"]
     assert build_query_funnel("Qual o tempo médio real de entrega em comparação ao tempo estimado?").requested_metrics == ["avg_delivery_minutes"]
+
+
+def test_byok_adapters_and_provider_factory() -> None:
+    assert set(ALLOWED_LLM_PROVIDERS) == {"ollama", "gemini", "claude", "openai", "groq"}
+
+    # 1. OpenAI-compatible (Gemini / OpenAI / Groq) com httpx.MockTransport
+    captured_auth: list[str] = []
+
+    def _openai_handler(request: httpx.Request) -> httpx.Response:
+        captured_auth.append(request.headers.get("Authorization", ""))
+        turn_json = json.dumps(
+            {
+                "action": "call_tool",
+                "tool_call": {"tool_name": "get_overview", "arguments": {}},
+            }
+        )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": turn_json}}]},
+        )
+
+    gemini_adapter = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-secret-test-key",
+        transport=httpx.MockTransport(_openai_handler),
+    )
+    assert gemini_adapter.health_check() is True
+    turn = gemini_adapter.generate_turn([{"role": "user", "content": "Qual a taxa?"}])
+    assert turn.action == "call_tool"
+    assert turn.tool_call is not None and turn.tool_call.tool_name == "get_overview"
+    assert captured_auth == ["Bearer AIza-secret-test-key"]
+
+    # 2. Anthropic Claude com bloco de sistema separado e JSON dentro de fence Markdown
+    captured_claude_payload: list[dict[str, object]] = []
+
+    def _claude_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-api-key") == "sk-ant-secret-key"
+        captured_claude_payload.append(json.loads(request.content.decode("utf-8")))
+        turn_md = (
+            "```json\n"
+            + json.dumps(
+                {
+                    "action": "final_answer",
+                    "answer": "Resumo concluído.",
+                    "evidence": [
+                        {
+                            "type": "fact",
+                            "statement": "Taxa de atraso apurada.",
+                            "result_reference": "call_1",
+                        }
+                    ],
+                    "limitations": [],
+                }
+            )
+            + "\n```"
+        )
+        return httpx.Response(200, json={"content": [{"type": "text", "text": turn_md}]})
+
+    claude_adapter = AnthropicAdapter(
+        api_key="sk-ant-secret-key",
+        transport=httpx.MockTransport(_claude_handler),
+    )
+    claude_turn = claude_adapter.generate_turn(
+        [
+            {"role": "system", "content": "Regras do sistema"},
+            {"role": "user", "content": "Responda"},
+        ]
+    )
+    assert claude_turn.action == "final_answer"
+    assert claude_turn.answer == "Resumo concluído."
+    assert "Regras do sistema" in str(captured_claude_payload[0]["system"])
+
+    # 3. Erro HTTP sanitiza a API Key nos detalhes da exceção
+    def _failing_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": "invalid sk-ant-topsecret-999"})
+
+    failing_claude = AnthropicAdapter(
+        api_key="sk-ant-topsecret-999",
+        transport=httpx.MockTransport(_failing_handler),
+    )
+    with pytest.raises(LLMUnavailableError) as exc_err:
+        failing_claude.generate_turn([{"role": "user", "content": "Oi"}])
+    assert "sk-ant-topsecret-999" not in str(exc_err.value.details)
+
+    # 4. Factory valida allowlist, chave obrigatória e bloqueio de Ollama no modo cloud
+    with pytest.raises(LLMUnavailableError):
+        create_llm_provider("provedor_desconhecido")
+    with pytest.raises(LLMUnavailableError):
+        create_llm_provider("claude", api_key="")
+    with pytest.raises(LLMUnavailableError):
+        create_llm_provider("ollama", allow_local_ollama=False)
+
+    created_groq = create_llm_provider("groq", api_key="gsk_test_123")
+    assert isinstance(created_groq, OpenAICompatibleAdapter)
+    assert created_groq.provider_name == "groq"

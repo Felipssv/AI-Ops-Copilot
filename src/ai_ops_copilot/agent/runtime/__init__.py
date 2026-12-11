@@ -1,13 +1,23 @@
-"""Submódulo de runtime do LLM local (Ollama e Mock para testes)."""
+"""Submódulo de runtime do LLM (Ollama local, provedores BYOK em nuvem e Mock para testes)."""
 
 from ai_ops_copilot.agent.runtime.llm_provider import (
+    ALLOWED_LLM_PROVIDERS,
+    DEFAULT_PROVIDER_MODELS,
+    AnthropicAdapter,
     LLMProvider,
     MockLLMProvider,
     OllamaAdapter,
+    OpenAICompatibleAdapter,
+    create_llm_provider,
 )
 
 __all__ = [
+    "ALLOWED_LLM_PROVIDERS",
+    "AnthropicAdapter",
+    "DEFAULT_PROVIDER_MODELS",
     "LLMProvider",
     "MockLLMProvider",
     "OllamaAdapter",
+    "OpenAICompatibleAdapter",
+    "create_llm_provider",
 ]
