@@ -8,7 +8,7 @@ from ai_ops_copilot.data.generator import (
     generate_synthetic_dataset,
     generate_synthetic_orders_df,
 )
-from ai_ops_copilot.data.ingestion import load_orders_csv
+from ai_ops_copilot.data.ingestion import load_orders_csv, validate_uploaded_csv_bytes
 from ai_ops_copilot.data.validation import validate_orders_dataframe
 from ai_ops_copilot.domain.datasets import QualityIssueCode, SyntheticDatasetConfig
 from ai_ops_copilot.domain.exceptions import InvalidFileFormatError
@@ -70,3 +70,60 @@ def test_ca_data_04_analytics_metrics_fidelity() -> None:
     assert sum(item.sample_count for item in by_region.results) == 400
     assert sum(item.sample_count for item in by_vehicle.results) == 400
     assert sum(item.sample_count for item in by_weather.results) == 400
+
+
+def test_upload_csv_security_validation() -> None:
+    valid_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+        "ORD-1,2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False\n"
+    ).encode("utf-8")
+
+    # 1. CSV válido passa e retorna DataFrame
+    df_ok = validate_uploaded_csv_bytes(valid_csv, filename="pedidos.csv", content_type="text/csv")
+    assert len(df_ok) == 1
+
+    # 2. Rejeita extensão inválida e path traversal
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(valid_csv, filename="payload.exe", content_type="text/csv")
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(valid_csv, filename="../secrets.csv", content_type="text/csv")
+
+    # 3. Rejeita tamanho acima do limite
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(valid_csv, filename="big.csv", max_bytes=20)
+
+    # 4. Rejeita bytes nulos e assinaturas binárias/scripts disfarçados de .csv
+    for evil in (
+        b"MZ\x90\x00executavel",
+        b"PK\x03\x04zipped",
+        b"%PDF-1.4\n...",
+        b"<html><script>alert(1)</script></html>",
+        b"order_id\x00,col\n1,2\n",
+    ):
+        with pytest.raises(InvalidFileFormatError):
+            validate_uploaded_csv_bytes(evil, filename="disguised.csv", content_type="text/csv")
+
+    # 5. Rejeita CSV Formula Injection em campos textuais
+    formula_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+        "=CMD|'/C calc'!A0,2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False\n"
+    ).encode("utf-8")
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(formula_csv, filename="formula.csv", content_type="text/csv")
+
+    # 6. Rejeita excesso de colunas ("column bomb") antes mesmo do Pandas e excesso de linhas (nrows)
+    wide_header = ",".join([f"col_{i}" for i in range(60)])
+    wide_csv = f"{wide_header}\n" + ",".join(["1"] * 60)
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(wide_csv.encode("utf-8"), filename="wide.csv", content_type="text/csv")
+
+    two_rows_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+        "ORD-1,2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False\n"
+        "ORD-2,2026-01-01T12:05:00,south,snack,scooter,cloudy,50.0,10,15,12,18,False\n"
+    ).encode("utf-8")
+    with pytest.raises(InvalidFileFormatError):
+        validate_uploaded_csv_bytes(two_rows_csv, filename="many_rows.csv", max_rows=1)
