@@ -3,6 +3,7 @@ import time
 from typing import Any
 
 from fastapi.testclient import TestClient
+import pytest
 
 from ai_ops_copilot.agent.runtime import MockLLMProvider
 from ai_ops_copilot.api import create_app
@@ -20,6 +21,7 @@ from ai_ops_copilot.domain.datasets import (
 )
 from ai_ops_copilot.domain.exceptions import DatasetNotFoundError
 from ai_ops_copilot.domain.ml import ExperimentReport
+from ai_ops_copilot.persistence.database import InMemoryStore
 
 
 class _InMemoryStore:
@@ -363,3 +365,120 @@ def test_async_benchmark_job_lifecycle(tmp_path: Path) -> None:
     assert final_job["report"]["total_questions"] == 5
     assert final_job["report"]["pass_rate"] == 1.0
     assert len(store.benchmarks) == 1
+
+
+def test_cloud_mode_empty_onboarding_csv_security_and_byok_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("POSTGRES_DSN", raising=False)
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+
+    app = create_app(
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        deploy_mode="cloud",
+    )
+    client = TestClient(app)
+
+    # 1. Cloud mode inicia sem banco Postgres e com lista de datasets vazia (sem dados pré-carregados)
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    assert health.json()["deploy_mode"] == "cloud"
+    assert health.json()["storage_backend"] == "memory"
+    assert client.get("/api/v1/datasets").json() == []
+
+    # 2. Sem BYOK configurado, /agent/health em cloud reporta indisponível e Ollama local é bloqueado
+    h_empty = client.get("/api/v1/agent/health")
+    assert h_empty.status_code == 200
+    assert h_empty.json()["available"] is False
+
+    h_ollama = client.get("/api/v1/agent/health", headers={"X-LLM-Provider": "ollama"})
+    assert h_ollama.status_code == 200
+    assert h_ollama.json()["available"] is False
+
+    # 3. Upload malicioso é rejeitado ANTES de gravar arquivo em disco
+    bad_upload = client.post(
+        "/api/v1/datasets",
+        files={"file": ("evil.csv", b"MZ\x90\x00fake-binary", "text/csv")},
+    )
+    assert bad_upload.status_code == 400
+    assert bad_upload.json()["error"]["code"] == "INVALID_FILE_FORMAT"
+    samples_dir = tmp_path / "data" / "samples"
+    assert not samples_dir.exists() or list(samples_dir.iterdir()) == []
+
+    # 4. Geração sintética acima de 10.000 linhas é bloqueada no modo cloud
+    too_big_gen = client.post(
+        "/api/v1/datasets/generate",
+        json={"number_of_orders": 15000, "random_seed": 42},
+    )
+    assert too_big_gen.status_code == 400
+    assert too_big_gen.json()["error"]["code"] == "INVALID_FEATURES"
+
+    # 5. Usuário com BYOK (Gemini/Claude/Groq) tem health disponível sem contaminar app.state global
+    h_byok = client.get(
+        "/api/v1/agent/health",
+        headers={
+            "X-LLM-Provider": "claude",
+            "X-LLM-Model": "claude-3-5-haiku-latest",
+            "X-LLM-API-Key": "sk-ant-visitor-key",
+        },
+    )
+    assert h_byok.status_code == 200
+    assert h_byok.json()["available"] is True
+    assert h_byok.json()["provider"] == "claude"
+    # Outro visitante sem chave continua sem acesso à chave do visitante anterior!
+    assert client.get("/api/v1/agent/health").json()["available"] is False
+
+    # 6. Swagger/OpenAPI desabilitados no modo cloud (404)
+    assert client.get("/docs").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+    # 7. Upload com 13ª coluna extra maliciosa grava apenas as 12 colunas oficiais em disco
+    extra_col_csv = (
+        "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+        "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late,extra_evil\n"
+        "ORD-1,2026-01-01T12:00:00,central,meal,motorcycle,sunny,100.0,15,20,16,21,False,=CMD|'/C calc'!A0\n"
+    ).encode("utf-8")
+    up_ok = client.post(
+        "/api/v1/datasets",
+        files={"file": ("with_extra.csv", extra_col_csv, "text/csv")},
+    )
+    assert up_ok.status_code == 201
+    saved_id = up_ok.json()["dataset_id"]
+    saved_csv_text = Path(client.get(f"/api/v1/datasets/{saved_id}").json()["file_path"]).read_text(encoding="utf-8")
+    assert "extra_evil" not in saved_csv_text
+    assert "=CMD" not in saved_csv_text
+
+    # 8. Payload de chat acima do limite (max_length=2000) é rejeitado com HTTP 422
+    huge_chat = client.post(
+        "/api/v1/agent/chat",
+        json={"dataset_id": saved_id, "question": "A" * 2500},
+    )
+    assert huge_chat.status_code == 422
+
+    # 9. InMemoryStore aplica evicção FIFO de artefatos .joblib antigos do disco
+    mem = InMemoryStore(max_datasets=5, max_models=2)
+    dummy_report = ExperimentReport(
+        experiment_id="exp_1",
+        dataset_id="ds_1",
+        random_seed=42,
+        selected_model_name="logistic_regression",
+        baseline_evaluation={
+            "model_name": "dummy_baseline",
+            "train_metrics": {"accuracy": 0.5, "precision": 0.5, "recall": 0.5, "f1_score": 0.5, "pr_auc": 0.5, "roc_auc": 0.5, "confusion_matrix": {"true_negatives": 1, "false_positives": 1, "false_negatives": 1, "true_positives": 1}},
+            "validation_metrics": {"accuracy": 0.5, "precision": 0.5, "recall": 0.5, "f1_score": 0.5, "pr_auc": 0.5, "roc_auc": 0.5, "confusion_matrix": {"true_negatives": 1, "false_positives": 1, "false_negatives": 1, "true_positives": 1}},
+            "test_metrics": {"accuracy": 0.5, "precision": 0.5, "recall": 0.5, "f1_score": 0.5, "pr_auc": 0.5, "roc_auc": 0.5, "confusion_matrix": {"true_negatives": 1, "false_positives": 1, "false_negatives": 1, "true_positives": 1}},
+        },
+        candidate_evaluations=[],
+        feature_columns=["region"],
+    )
+    p1 = tmp_path / "m1.joblib"
+    p2 = tmp_path / "m2.joblib"
+    p3 = tmp_path / "m3.joblib"
+    for p in (p1, p2, p3):
+        p.write_bytes(b"fake")
+    mem.save_experiment(dummy_report, "m1", str(p1))
+    mem.save_experiment(dummy_report.model_copy(update={"experiment_id": "exp_2"}), "m2", str(p2))
+    mem.save_experiment(dummy_report.model_copy(update={"experiment_id": "exp_3"}), "m3", str(p3))
+    assert not p1.exists()
+    assert p2.exists() and p3.exists()
