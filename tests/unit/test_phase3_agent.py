@@ -16,11 +16,15 @@ from ai_ops_copilot.agent.orchestration import (
 from ai_ops_copilot.agent.runtime import (
     ALLOWED_LLM_PROVIDERS,
     AnthropicAdapter,
+    LLMSessionVault,
     MockLLMProvider,
     OpenAICompatibleAdapter,
     create_llm_provider,
 )
-from ai_ops_copilot.agent.runtime.llm_provider import build_ollama_turn_json_schema
+from ai_ops_copilot.agent.runtime.llm_provider import (
+    _extract_json_payload,
+    build_ollama_turn_json_schema,
+)
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.data.generator import generate_synthetic_orders_df
 from ai_ops_copilot.domain.agent import (
@@ -713,3 +717,140 @@ def test_byok_adapters_and_provider_factory() -> None:
     created_groq = create_llm_provider("groq", api_key="gsk_test_123")
     assert isinstance(created_groq, OpenAICompatibleAdapter)
     assert created_groq.provider_name == "groq"
+
+
+def test_byok_credential_verification_and_opaque_session_vault() -> None:
+    # 1. Verificação leve de credenciais OpenAI-compatible (200 ok, 401 sanitizado)
+    ok_openai = OpenAICompatibleAdapter(
+        provider_name="openai",
+        api_key="sk-valid-openai-1234",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"data": []})),
+    )
+    ok_openai.verify_credentials()
+
+    bad_openai = OpenAICompatibleAdapter(
+        provider_name="openai",
+        api_key="sk-bad-openai-secret",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(401, json={"error": "bad key sk-bad-openai-secret"})
+        ),
+    )
+    with pytest.raises(LLMUnavailableError) as err_openai:
+        bad_openai.verify_credentials()
+    assert "sk-bad-openai-secret" not in err_openai.value.message
+    assert "sk-bad-openai-secret" not in str(err_openai.value.details)
+
+    # 2. Verificação leve Anthropic Claude
+    ok_claude = AnthropicAdapter(
+        api_key="sk-ant-valid-9988",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"data": []})
+            if req.headers.get("x-api-key") == "sk-ant-valid-9988"
+            else httpx.Response(403, json={"error": "forbidden"})
+        ),
+    )
+    ok_claude.verify_credentials()
+
+    bad_claude = AnthropicAdapter(
+        api_key="sk-ant-forbidden-key",
+        transport=httpx.MockTransport(lambda req: httpx.Response(403, json={"error": "forbidden"})),
+    )
+    with pytest.raises(LLMUnavailableError):
+        bad_claude.verify_credentials()
+
+    # 3. Cofre efêmero em RAM: criptografia Fernet, token opaco, TTL deslizante, FIFO e revogação
+    now_holder = [1000.0]
+    vault = LLMSessionVault(ttl_seconds=10.0, max_sessions=2, clock=lambda: now_holder[0])
+
+    with pytest.raises(LLMUnavailableError):
+        vault.create_session("ollama", "qwen2.5:3b", "anything")
+    with pytest.raises(LLMUnavailableError):
+        vault.create_session("openai", "gpt-4o-mini", "   ")
+
+    s1 = vault.create_session("openai", "gpt-4o-mini", "sk-secret-value-9876")
+    tok1 = s1["session_token"]
+    assert "sk-secret-value-9876" not in tok1
+    assert s1["key_hint"] == "...9876"
+    assert b"sk-secret-value-9876" not in vault._sessions[tok1].encrypted_api_key
+
+    status1 = vault.get_session_status(tok1)
+    assert status1 is not None
+    assert status1["active"] is True
+    assert status1["key_hint"] == "...9876"
+    assert vault.resolve_credentials(tok1, refresh_ttl=False) == (
+        "openai",
+        "gpt-4o-mini",
+        "sk-secret-value-9876",
+    )
+
+    # TTL deslizante: avança 6s, usa com refresh, avança mais 6s (total 12s > 10s iniciais) -> ainda ativa
+    now_holder[0] = 1006.0
+    assert vault.resolve_credentials(tok1, refresh_ttl=True) is not None
+    now_holder[0] = 1012.0
+    assert vault.get_session_status(tok1) is not None
+
+    # Avança além do TTL sem renovar -> expira e é removida automaticamente
+    now_holder[0] = 1020.0
+    assert vault.resolve_credentials(tok1) is None
+    assert vault.get_session_status(tok1) is None
+    assert vault.active_count() == 0
+
+    # Evicção FIFO com max_sessions=2 e revogação manual
+    t_a = vault.create_session("gemini", "gemini-2.5-flash", "AIza-first-0001")["session_token"]
+    t_b = vault.create_session("claude", "claude-3-5-haiku-latest", "sk-ant-second-0002")["session_token"]
+    t_c = vault.create_session("groq", "llama-3.3-70b-versatile", "gsk_third_0003")["session_token"]
+    assert vault.get_session_status(t_a) is None
+    assert vault.get_session_status(t_b) is not None
+    assert vault.get_session_status(t_c) is not None
+
+    assert vault.revoke_session(t_b) is True
+    assert vault.revoke_session(t_b) is False
+    assert vault.resolve_credentials(t_b) is None
+
+
+def test_byok_adapters_extract_wrapped_json_merge_roles_and_surface_http_body() -> None:
+    prose_wrapped = 'Claro, segue o JSON:\n{"action": "final_answer", "answer": "Ok", "evidence": [], "limitations": []}\nObrigado.'
+    assert _extract_json_payload(prose_wrapped).startswith('{"action"')
+
+    # Verifica fusão de mensagens consecutivas do mesmo papel e captura sanitizada de erro upstream
+    captured_roles: list[list[str]] = []
+
+    def _openai_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_roles.append([m["role"] for m in body["messages"]])
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": prose_wrapped}}]},
+        )
+
+    adapter = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-merge-secret",
+        transport=httpx.MockTransport(_openai_handler),
+    )
+    turn = adapter.generate_turn(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "Pergunta 1"},
+            {"role": "user", "content": "Detalhe extra"},
+        ]
+    )
+    assert turn.answer == "Ok"
+    assert captured_roles == [["system", "user"]]
+
+    # Erro upstream 429 inclui motivo sem vazar a chave
+    err_adapter = OpenAICompatibleAdapter(
+        provider_name="openai",
+        api_key="sk-secret-quota-123",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                429,
+                json={"error": {"message": "Quota exceeded for key sk-secret-quota-123"}},
+            )
+        ),
+    )
+    with pytest.raises(LLMUnavailableError) as exc_quota:
+        err_adapter.generate_turn([{"role": "user", "content": "Oi"}])
+    reason = str(exc_quota.value.details.get("reason", ""))
+    assert "Quota exceeded" in reason
+    assert "sk-secret-quota-123" not in reason

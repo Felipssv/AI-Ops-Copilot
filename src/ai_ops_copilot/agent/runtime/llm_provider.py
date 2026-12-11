@@ -26,16 +26,81 @@ _OPENAI_COMPAT_ENDPOINTS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
 }
 
+_OPENAI_COMPAT_MODELS_ENDPOINTS: dict[str, str] = {
+    "openai": "https://api.openai.com/v1/models",
+    "groq": "https://api.groq.com/openai/v1/models",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/models",
+}
+
 _ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages"
+_ANTHROPIC_MODELS_ENDPOINT = "https://api.anthropic.com/v1/models"
+
+
+def _verify_http_credentials(
+    provider_name: str,
+    url: str,
+    headers: dict[str, str],
+    api_key: str,
+    timeout_seconds: float,
+    transport: httpx.BaseTransport | None,
+) -> None:
+    """Valida a API Key via endpoint leve de listagem de modelos sem consumir tokens."""
+    try:
+        with httpx.Client(timeout=min(timeout_seconds, 10.0), transport=transport) as client:
+            resp = client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        raise LLMUnavailableError(
+            message=f"Falha ao conectar com '{provider_name}' para validar a API Key.",
+            details={
+                "provider": provider_name,
+                "reason": _sanitize_error_reason(exc, api_key),
+            },
+        ) from exc
+
+    if resp.status_code in (401, 403):
+        raise LLMUnavailableError(
+            message=f"API Key inválida ou sem permissão para '{provider_name}'.",
+            details={"provider": provider_name, "status_code": resp.status_code},
+        )
+    if resp.status_code >= 400:
+        raise LLMUnavailableError(
+            message=f"Não foi possível validar a API Key em '{provider_name}' (HTTP {resp.status_code}).",
+            details={
+                "provider": provider_name,
+                "status_code": resp.status_code,
+                "reason": _sanitize_error_reason(RuntimeError(resp.text[:200]), api_key),
+            },
+        )
 
 
 def _extract_json_payload(raw_text: str) -> str:
-    """Remove cercas Markdown (```json ... ```) caso o modelo retorne JSON envelopado."""
+    """Remove cercas Markdown ou texto ao redor caso o modelo retorne JSON envelopado."""
     cleaned = raw_text.strip()
-    fence_match = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    fence_match = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
     if fence_match:
         return fence_match.group(1).strip()
+    if not (cleaned.startswith("{") and cleaned.endswith("}")):
+        first_brace = cleaned.find("{")
+        last_brace = cleaned.rfind("}")
+        if first_brace != -1 and last_brace > first_brace:
+            return cleaned[first_brace : last_brace + 1].strip()
     return cleaned
+
+
+def _merge_consecutive_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Agrupa mensagens consecutivas de mesmo papel para cumprir alternância estrita em APIs externas."""
+    merged: list[dict[str, str]] = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if merged and merged[-1]["role"] == role:
+            merged[-1] = {
+                "role": role,
+                "content": f"{merged[-1]['content']}\n\n{content}".strip(),
+            }
+        else:
+            merged.append({"role": role, "content": content})
+    return merged
 
 
 def _sanitize_error_reason(exc: Exception, secret: str) -> str:
@@ -43,6 +108,11 @@ def _sanitize_error_reason(exc: Exception, secret: str) -> str:
     if secret and secret in msg:
         msg = msg.replace(secret, "***")
     return msg
+
+
+def _http_error_reason(exc: httpx.HTTPError, secret: str) -> str:
+    raw = f"{exc} | {exc.response.text[:300]}" if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+    return _sanitize_error_reason(RuntimeError(raw), secret)
 
 
 def build_ollama_turn_json_schema() -> dict[str, Any]:
@@ -358,10 +428,21 @@ class OpenAICompatibleAdapter:
     def health_check(self) -> bool:
         return bool(self._api_key)
 
+    def verify_credentials(self) -> None:
+        _verify_http_credentials(
+            provider_name=self.provider_name,
+            url=_OPENAI_COMPAT_MODELS_ENDPOINTS[self.provider_name],
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            api_key=self._api_key,
+            timeout_seconds=self._timeout_seconds,
+            transport=self._transport,
+        )
+
     def generate_turn(self, messages: list[dict[str, str]]) -> LLMTurnResponse:
+        normalized_messages = _merge_consecutive_messages(messages)
         payload: dict[str, Any] = {
             "model": self.model_name,
-            "messages": messages,
+            "messages": normalized_messages,
             "temperature": 0.0,
             "response_format": {"type": "json_object"},
         }
@@ -381,7 +462,7 @@ class OpenAICompatibleAdapter:
                 details={
                     "provider": self.provider_name,
                     "status_code": status_code,
-                    "reason": _sanitize_error_reason(exc, self._api_key),
+                    "reason": _http_error_reason(exc, self._api_key),
                 },
             ) from exc
 
@@ -424,6 +505,19 @@ class AnthropicAdapter:
     def health_check(self) -> bool:
         return bool(self._api_key)
 
+    def verify_credentials(self) -> None:
+        _verify_http_credentials(
+            provider_name=self.provider_name,
+            url=_ANTHROPIC_MODELS_ENDPOINT,
+            headers={
+                "x-api-key": self._api_key,
+                "anthropic-version": "2023-06-01",
+            },
+            api_key=self._api_key,
+            timeout_seconds=self._timeout_seconds,
+            transport=self._transport,
+        )
+
     def generate_turn(self, messages: list[dict[str, str]]) -> LLMTurnResponse:
         system_parts: list[str] = []
         chat_messages: list[dict[str, str]] = []
@@ -441,6 +535,7 @@ class AnthropicAdapter:
                 f"{system_prompt}\n\n"
                 "Responda EXCLUSIVAMENTE com um objeto JSON válido seguindo LLMTurnResponse, sem texto fora do JSON."
             )
+        chat_messages = _merge_consecutive_messages(chat_messages)
         if not chat_messages:
             chat_messages.append({"role": "user", "content": "Responda em JSON."})
 
@@ -470,7 +565,7 @@ class AnthropicAdapter:
                 details={
                     "provider": "claude",
                     "status_code": status_code,
-                    "reason": _sanitize_error_reason(exc, self._api_key),
+                    "reason": _http_error_reason(exc, self._api_key),
                 },
             ) from exc
 
