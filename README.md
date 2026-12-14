@@ -122,7 +122,6 @@ flowchart TD
 ```powershell
 git clone https://github.com/Felipssv/AI-Ops-Copilot.git
 cd AI-Ops-Copilot
-git checkout upload-on-render
 
 python -m venv venv
 .\venv\Scripts\Activate.ps1
@@ -158,9 +157,23 @@ $env:LLM_SESSION_TTL_SECONDS = "1200" # padrão: 1200s (20 min); use ex. "20" pa
 
 Acesse `http://localhost:8501` e confira o guia completo de testes operacionais e variáveis de ambiente em [`docs/render_branch_report.md`](docs/render_branch_report.md).
 
-> **Nota sobre Docker (`Dockerfile`):** o empacotamento em container (`Dockerfile` para deploy no Render) foi intencionalmente adiado para a etapa final desta branch, após a conclusão dos testes operacionais com os provedores BYOK.
+### 5. Executar via Docker (Contêiner Único com Limite 512 MB / Render)
 
-### 5. Executar os Testes Automatizados (`pytest`)
+Com Docker Desktop ativo, crie e suba o container já configurado em modo cloud (`mem_limit: 512m` no `docker-compose.yml`):
+
+```powershell
+docker compose up -d --build
+docker logs -f ai-ops-copilot
+```
+
+Ou via `docker build` / `docker run` diretamente:
+
+```powershell
+docker build -t ai-ops-copilot:1.0 .
+docker run -d --name ai-ops-copilot -p 8501:8501 --memory=512m ai-ops-copilot:1.0
+```
+
+### 6. Executar os Testes Automatizados (`pytest`)
 
 ```powershell
 .\venv\Scripts\pytest.exe -v
@@ -173,4 +186,5 @@ Acesse `http://localhost:8501` e confira o guia completo de testes operacionais 
 
 - [x] **Fase 0 a 5 (`main`):** Requisitos, Dados (12 colunas + Kaggle), ML (6 algoritmos + baseline), Agente Local (Structured JSON + trava factual -> **100% no benchmark**), PostgreSQL, FastAPI e Streamlit.
 - [x] **Fase 6.1 (`upload-on-render`):** Modo Cloud sem banco (`InMemoryStore` FIFO), onboarding vazio, multi-provedor BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`), cofre efêmero com token opaco Fernet + TTL deslizante, descoberta automática de modelos via `/v1/models` (`gemini-flash-latest` validado ao vivo com **100% / 5-5**), extração limpa de erros JSON, blindagem completa de upload CSV (12 colunas, 10 MB + corte seguro), travas de abas/modelo ausente e hardening de container (`SIGTERM` / `--server.maxUploadSize`).
-- [ ] **Fase 6.2 (`upload-on-render` — Próximos Passos):** Testes operacionais ao vivo com chaves reais em `Claude`/`OpenAI`/`Groq`, criação de `Dockerfile` / `.dockerignore` e medição de pico de RAM nos 512 MB do Render Free.
+- [x] **Fase 6.2 (`upload-on-render` -> `main`):** Criação de `Dockerfile` (`python:3.11-slim`, usuário non-root `appuser`, `libgomp1`, `HEALTHCHECK`), `.dockerignore`, `docker-compose.yml` e validação de pico em **430 MB** dentro do teto de **512 MB** do Render Free durante treino completo de ML.
+- [ ] **Fase 6.3 (Opcional pós-deploy):** Testes ao vivo em `Claude`/`OpenAI`/`Groq` e monitoramento de concorrência em produção.

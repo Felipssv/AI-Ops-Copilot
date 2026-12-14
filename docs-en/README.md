@@ -67,7 +67,6 @@ Key capabilities on this branch (`upload-on-render`):
 ```powershell
 git clone https://github.com/Felipssv/AI-Ops-Copilot.git
 cd AI-Ops-Copilot
-git checkout upload-on-render
 
 python -m venv venv
 .\venv\Scripts\Activate.ps1
@@ -90,9 +89,13 @@ $env:STORAGE_BACKEND = "memory"
 $env:LLM_SESSION_TTL_SECONDS = "1200" # default 20 min; e.g. "20" to test fast expiration
 .\venv\Scripts\python.exe scripts\run_app.py
 ```
-> **Note on `Dockerfile`:** container packaging for Render is intentionally deferred to the final phase of this branch after live BYOK operational testing.
+### 4. Run via Docker (Single Container / 512 MB Render Simulation)
+```powershell
+docker compose up -d --build
+docker logs -f ai-ops-copilot
+```
 
-### 4. Run Automated Tests (`pytest`)
+### 5. Run Automated Tests (`pytest`)
 ```powershell
 .\venv\Scripts\pytest.exe -v
 ```
