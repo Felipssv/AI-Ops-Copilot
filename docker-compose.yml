@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    container_name: ai-ops-copilot
+    ports:
+      - "8501:8501"
+    environment:
+      DEPLOY_MODE: cloud
+      STORAGE_BACKEND: memory
+      LLM_SESSION_TTL_SECONDS: "1200"
+      PORT: "8501"
+    mem_limit: 512m
+    restart: unless-stopped
