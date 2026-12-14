@@ -26,7 +26,7 @@ class InMemoryStore:
         self._max_datasets = max_datasets
         self._max_models = max_models
         self._datasets: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._experiments: dict[str, ExperimentReport] = {}
+        self._experiments: OrderedDict[str, ExperimentReport] = OrderedDict()
         self._models: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._agent_runs: list[AgentResponse] = []
         self._benchmarks: list[dict[str, Any]] = []
@@ -97,8 +97,12 @@ class InMemoryStore:
         model_version: str = "1.0.0",
     ) -> None:
         now = _utc_now_iso()
+        max_experiments = max(self._max_models * 2, 10)
         with self._lock:
             self._experiments[report.experiment_id] = report
+            self._experiments.move_to_end(report.experiment_id)
+            while len(self._experiments) > max_experiments:
+                self._experiments.popitem(last=False)
             for m in self._models.values():
                 m["is_active"] = False
             while len(self._models) >= self._max_models:
@@ -106,6 +110,11 @@ class InMemoryStore:
                 evicted_artifact = evicted_model.get("artifact_path")
                 if evicted_artifact:
                     Path(evicted_artifact).unlink(missing_ok=True)
+                evicted_exp_id = evicted_model.get("experiment_id")
+                if evicted_exp_id and all(
+                    m.get("experiment_id") != evicted_exp_id for m in self._models.values()
+                ):
+                    self._experiments.pop(evicted_exp_id, None)
             self._models[model_id] = {
                 "model_id": model_id,
                 "experiment_id": report.experiment_id,

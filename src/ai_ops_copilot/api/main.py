@@ -3,13 +3,12 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any, Callable
 from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Request, UploadFile
-
-load_dotenv()
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -21,6 +20,7 @@ from ai_ops_copilot.agent.runtime import (
     OllamaAdapter,
     OpenAICompatibleAdapter,
     create_llm_provider,
+    pick_best_available_model,
 )
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.data.analytics import (
@@ -73,6 +73,8 @@ from ai_ops_copilot.ml.inference import predict_order_delay_risk
 from ai_ops_copilot.ml.training import run_training_experiment
 from ai_ops_copilot.persistence.database import InMemoryStore, PostgresStore
 
+load_dotenv()
+
 
 class TrainExperimentRequest(BaseModel):
     dataset_id: str
@@ -106,6 +108,7 @@ class LLMSessionCreateResponse(BaseModel):
     session_token: str
     provider: str
     model_name: str
+    available_models: list[str] = Field(default_factory=list)
     key_hint: str
     expires_at: str
     ttl_seconds: int = Field(ge=1)
@@ -143,7 +146,7 @@ def create_app(
     data_dir: Path | str | None = None,
     artifacts_dir: Path | str | None = None,
     deploy_mode: str | None = None,
-    credential_verifier: Callable[[LLMProvider], None] | None = None,
+    credential_verifier: Callable[[LLMProvider], Any] | None = None,
 ) -> FastAPI:
     resolved_deploy_mode = (deploy_mode or os.getenv("DEPLOY_MODE", "local")).strip().lower()
     is_cloud = resolved_deploy_mode == "cloud"
@@ -185,29 +188,35 @@ def create_app(
     app.state.validated_df_cache = validated_df_cache
     model_pipeline_cache: OrderedDict[str, Any] = OrderedDict()
     app.state.model_pipeline_cache = model_pipeline_cache
+    app.state.store_lock = threading.Lock()
     app.state.cache_lock = threading.Lock()
+    app.state.session_rate_lock = threading.Lock()
+    session_rate_buckets: OrderedDict[str, list[float]] = OrderedDict()
+    app.state.session_rate_buckets = session_rate_buckets
     app.state.train_semaphore = threading.Semaphore(1 if is_cloud else 2)
     app.state.benchmark_semaphore = threading.Semaphore(1 if is_cloud else 2)
 
     def get_store() -> Any:
         if app.state.store is None:
-            backend = os.getenv("STORAGE_BACKEND", "auto").strip().lower()
-            configured_dsn = os.getenv("POSTGRES_DSN", "").strip()
-            mem_datasets = 5 if is_cloud else 20
-            mem_models = 3 if is_cloud else 10
-            if backend == "memory" or (backend == "auto" and is_cloud and not configured_dsn):
-                app.state.store = InMemoryStore(max_datasets=mem_datasets, max_models=mem_models)
-                app.state.storage_backend = "memory"
-            elif backend == "postgres":
-                app.state.store = PostgresStore()
-                app.state.storage_backend = "postgres"
-            else:
-                try:
-                    app.state.store = PostgresStore()
-                    app.state.storage_backend = "postgres"
-                except Exception:
-                    app.state.store = InMemoryStore(max_datasets=mem_datasets, max_models=mem_models)
-                    app.state.storage_backend = "memory"
+            with app.state.store_lock:
+                if app.state.store is None:
+                    backend = os.getenv("STORAGE_BACKEND", "auto").strip().lower()
+                    configured_dsn = os.getenv("POSTGRES_DSN", "").strip()
+                    mem_datasets = 5 if is_cloud else 20
+                    mem_models = 3 if is_cloud else 10
+                    if backend == "memory" or (backend == "auto" and is_cloud and not configured_dsn):
+                        app.state.store = InMemoryStore(max_datasets=mem_datasets, max_models=mem_models)
+                        app.state.storage_backend = "memory"
+                    elif backend == "postgres":
+                        app.state.store = PostgresStore()
+                        app.state.storage_backend = "postgres"
+                    else:
+                        try:
+                            app.state.store = PostgresStore()
+                            app.state.storage_backend = "postgres"
+                        except Exception:
+                            app.state.store = InMemoryStore(max_datasets=mem_datasets, max_models=mem_models)
+                            app.state.storage_backend = "memory"
         return app.state.store
 
     def load_validated_df(dataset_id: str):
@@ -311,13 +320,14 @@ def create_app(
 
     @app.get("/api/v1/health")
     def health() -> dict[str, Any]:
-        get_store()
+        db = get_store()
         return {
             "status": "ok",
             "deploy_mode": resolved_deploy_mode,
             "storage_backend": app.state.storage_backend,
             "max_upload_mb": round(max_upload_bytes / (1024 * 1024), 1),
             "max_upload_rows": max_upload_rows,
+            "has_active_model": db.get_active_model() is not None,
         }
 
     @app.post("/api/v1/datasets/generate", status_code=201, response_model=DatasetGenerationResult)
@@ -511,7 +521,25 @@ def create_app(
         status_code=201,
         response_model=LLMSessionCreateResponse,
     )
-    def create_llm_session(req: LLMSessionCreateRequest) -> LLMSessionCreateResponse:
+    def create_llm_session(req: LLMSessionCreateRequest, request: Request) -> LLMSessionCreateResponse:
+        client_host = request.client.host if request.client else "unknown"
+        now_ts = time.monotonic()
+        max_attempts = 15 if is_cloud else 60
+        with app.state.session_rate_lock:
+            bucket = [
+                t for t in app.state.session_rate_buckets.get(client_host, []) if now_ts - t < 60.0
+            ]
+            if len(bucket) >= max_attempts:
+                app.state.session_rate_buckets[client_host] = bucket
+                raise DomainError(
+                    code="TOO_MANY_REQUESTS",
+                    message="Muitas tentativas de conexão BYOK em sequência. Aguarde 1 minuto e tente novamente.",
+                )
+            bucket.append(now_ts)
+            app.state.session_rate_buckets[client_host] = bucket
+            if len(app.state.session_rate_buckets) > 200:
+                app.state.session_rate_buckets.popitem(last=False)
+
         provider_id = req.provider.strip().lower()
         if provider_id == "ollama":
             raise LLMUnavailableError(
@@ -524,17 +552,25 @@ def create_app(
             api_key=req.api_key,
             allow_local_ollama=False,
         )
+        available_models: list[str] = []
         if credential_verifier is not None:
-            credential_verifier(provider)
+            verified = credential_verifier(provider)
+            if isinstance(verified, list):
+                available_models = verified
         elif isinstance(provider, (OpenAICompatibleAdapter, AnthropicAdapter)):
-            provider.verify_credentials()
+            available_models = provider.verify_credentials()
 
+        effective_model = pick_best_available_model(
+            provider_name=provider_id,
+            requested_model=provider.model_name,
+            available_models=available_models,
+        )
         created = app.state.llm_session_vault.create_session(
             provider=provider_id,
-            model_name=provider.model_name,
+            model_name=effective_model,
             api_key=req.api_key,
         )
-        return LLMSessionCreateResponse(**created)
+        return LLMSessionCreateResponse(**created, available_models=available_models)
 
     @app.get("/api/v1/llm/session")
     def get_llm_session(request: Request) -> dict[str, Any]:
@@ -637,26 +673,34 @@ def create_app(
 
     @app.post("/api/v1/benchmarks/agent", response_model=BenchmarkReport)
     def run_agent_benchmark(req: BenchmarkRequest, request: Request) -> BenchmarkReport:
-        provider = resolve_request_llm_provider(request)
-        db = get_store()
-        ctx = _build_benchmark_context(req.dataset_id)
-        orchestrator = AgentOrchestrator(
-            llm_provider=provider,
-            tool_registry=app.state.tool_registry,
-        )
-        selected_questions = _select_benchmark_questions(req.limit_per_category)
+        if not app.state.benchmark_semaphore.acquire(blocking=False):
+            raise DomainError(
+                code="TOO_MANY_REQUESTS",
+                message="Já existe um benchmark em execução. Aguarde o término para iniciar outro.",
+            )
+        try:
+            provider = resolve_request_llm_provider(request)
+            db = get_store()
+            ctx = _build_benchmark_context(req.dataset_id)
+            orchestrator = AgentOrchestrator(
+                llm_provider=provider,
+                tool_registry=app.state.tool_registry,
+            )
+            selected_questions = _select_benchmark_questions(req.limit_per_category)
 
-        runner = AgentBenchmarkRunner(orchestrator)
-        report = runner.run(ctx, questions=selected_questions)
-        db.save_benchmark_run(
-            benchmark_id=report.benchmark_id,
-            dataset_id=report.dataset_id,
-            model_name=report.model_name,
-            total_questions=report.total_questions,
-            passed_questions=report.passed_questions,
-            report_payload=report.model_dump(),
-        )
-        return report
+            runner = AgentBenchmarkRunner(orchestrator)
+            report = runner.run(ctx, questions=selected_questions)
+            db.save_benchmark_run(
+                benchmark_id=report.benchmark_id,
+                dataset_id=report.dataset_id,
+                model_name=report.model_name,
+                total_questions=report.total_questions,
+                passed_questions=report.passed_questions,
+                report_payload=report.model_dump(),
+            )
+            return report
+        finally:
+            app.state.benchmark_semaphore.release()
 
     @app.post(
         "/api/v1/benchmarks/agent/jobs",

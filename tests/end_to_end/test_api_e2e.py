@@ -386,6 +386,7 @@ def test_cloud_mode_empty_onboarding_csv_security_and_byok_isolation(
     assert health.json()["deploy_mode"] == "cloud"
     assert health.json()["storage_backend"] == "memory"
     assert health.json()["max_upload_mb"] == 10.0
+    assert health.json()["has_active_model"] is False
     assert client.get("/api/v1/datasets").json() == []
 
     # 2. Sem BYOK configurado, /agent/health em cloud reporta indisponível e Ollama local é bloqueado
@@ -483,6 +484,8 @@ def test_cloud_mode_empty_onboarding_csv_security_and_byok_isolation(
     mem.save_experiment(dummy_report.model_copy(update={"experiment_id": "exp_3"}), "m3", str(p3))
     assert not p1.exists()
     assert p2.exists() and p3.exists()
+    assert mem.get_experiment("exp_1") is None
+    assert mem.get_experiment("exp_2") is not None
 
     # 10. Upload CSV válido acima de 10.000 linhas em modo cloud é cortado automaticamente e retorna aviso explícito
     header_csv = (
@@ -513,12 +516,15 @@ def test_byok_opaque_session_lifecycle(
 
     now_holder = [5000.0]
 
-    def _verifier(provider: Any) -> None:
+    def _verifier(provider: Any) -> list[str]:
         if getattr(provider, "_api_key", "") == "sk-bad-key":
             raise LLMUnavailableError(
                 message="API Key inválida ou sem permissão.",
                 details={"status_code": 401},
             )
+        if getattr(provider, "provider_name", "") == "gemini":
+            return ["gemini-3.5-flash-lite", "gemini-flash-latest"]
+        return []
 
     app = create_app(
         data_dir=tmp_path / "data",
@@ -590,13 +596,29 @@ def test_byok_opaque_session_lifecycle(
     assert r_health_revoked.json()["available"] is False
     assert "expirada ou revogada" in r_health_revoked.json()["reason"].lower()
 
-    # 6. Expiração por TTL invalida sessão automaticamente
+    # 6. Auto-seleção de modelo disponível + Expiração por TTL invalida sessão automaticamente
     r_ok2 = client.post(
         "/api/v1/llm/session",
         json={"provider": "gemini", "model_name": "gemini-2.5-flash", "api_key": "AIza-valid-9911"},
     )
     assert r_ok2.status_code == 201
-    tok2 = r_ok2.json()["session_token"]
+    ok2_body = r_ok2.json()
+    assert ok2_body["model_name"] == "gemini-flash-latest"
+    assert ok2_body["available_models"] == ["gemini-3.5-flash-lite", "gemini-flash-latest"]
+    tok2 = ok2_body["session_token"]
     now_holder[0] += 5000.0
     assert client.get("/api/v1/llm/session", headers={"X-LLM-Session-Token": tok2}).json()["active"] is False
     assert client.get("/api/v1/agent/health", headers={"X-LLM-Session-Token": tok2}).json()["available"] is False
+
+    # 7. Rate limiting em POST /api/v1/llm/session bloqueia rajadas (> 15/min em cloud -> HTTP 429)
+    hit_429 = False
+    for idx in range(15):
+        resp_rl = client.post(
+            "/api/v1/llm/session",
+            json={"provider": "openai", "model_name": "gpt-4o-mini", "api_key": f"sk-rl-{idx}"},
+        )
+        if resp_rl.status_code == 429:
+            hit_429 = True
+            assert resp_rl.json()["error"]["code"] == "TOO_MANY_REQUESTS"
+            break
+    assert hit_429 is True
