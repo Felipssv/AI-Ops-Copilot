@@ -13,7 +13,7 @@ DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").strip().lower()
 
 _PROVIDER_OPTIONS: dict[str, tuple[str, str]] = {
     "Ollama (Local)": ("ollama", "qwen2.5:3b"),
-    "Google Gemini (API Key)": ("gemini", "gemini-2.5-flash"),
+    "Google Gemini (API Key)": ("gemini", "gemini-flash-latest"),
     "Anthropic Claude (API Key)": ("claude", "claude-3-5-haiku-latest"),
     "OpenAI (API Key)": ("openai", "gpt-4o-mini"),
     "Groq (API Key)": ("groq", "llama-3.3-70b-versatile"),
@@ -98,6 +98,10 @@ with st.sidebar:
         if isinstance(api_health, dict)
         else (10.0 if is_cloud_api else 25.0)
     )
+    has_active_model = bool(
+        (isinstance(api_health, dict) and api_health.get("has_active_model"))
+        or st.session_state.get("last_experiment")
+    )
 
     if isinstance(api_health, dict):
         storage_label = (
@@ -156,7 +160,18 @@ with st.sidebar:
                 st.warning("Sua sessão BYOK expirou ou foi revogada. Conecte sua API Key novamente.")
 
         if is_connected and isinstance(active_session, dict):
-            llm_model = st.text_input("Modelo", key="llm_model_input")
+            avail_models = active_session.get("available_models")
+            if isinstance(avail_models, list) and avail_models:
+                model_options = [str(m) for m in avail_models if str(m).strip()]
+                current_m = str(active_session.get("model_name") or default_model)
+                if current_m and current_m not in model_options:
+                    model_options.insert(0, current_m)
+                sel_key = f"llm_model_select_{provider_id}"
+                if st.session_state.get(sel_key) not in model_options:
+                    st.session_state[sel_key] = model_options[0]
+                llm_model = st.selectbox("Modelo", options=model_options, key=sel_key)
+            else:
+                llm_model = st.text_input("Modelo", key="llm_model_input")
             rem_s = int((sess_status or {}).get("remaining_seconds", 0))
             ttl_label = f"{rem_s}s" if rem_s < 60 else f"~{max(1, round(rem_s / 60))} min"
             st.success(
@@ -230,6 +245,7 @@ with st.sidebar:
                             "token": created_sess["session_token"],
                             "provider": created_sess["provider"],
                             "model_name": created_sess["model_name"],
+                            "available_models": created_sess.get("available_models", []),
                             "key_hint": created_sess["key_hint"],
                             "expires_at": created_sess["expires_at"],
                         }
@@ -262,6 +278,9 @@ with st.sidebar:
     selected_ds_meta = next(
         (d for d in datasets if isinstance(d, dict) and d.get("dataset_id") == selected_dataset),
         None,
+    )
+    is_selected_validated = bool(
+        selected_ds_meta and selected_ds_meta.get("validation_status") == "validated"
     )
 
 tab_data, tab_analytics, tab_ml, tab_agent, tab_bench = st.tabs(
@@ -322,7 +341,7 @@ with tab_data:
             st.caption("Ambiente público de demonstração: não envie dados reais sensíveis ou confidenciais.")
         st.subheader("Importar CSV Externo")
         st.caption(
-            f"Aceita apenas arquivos `.csv` UTF-8 válidos (limite de {max_mb_limit} MB e {max_rows_limit:,} linhas; "
+            f"Aceita apenas arquivos `.csv` UTF-8 válidos (limite de {float(max_mb_limit):g} MB e {max_rows_limit:,} linhas; "
             "arquivos maiores são cortados automaticamente com aviso), com verificação contra binários disfarçados e fórmulas maliciosas."
         )
         st.download_button(
@@ -371,6 +390,10 @@ with tab_data:
 with tab_analytics:
     if not selected_dataset:
         st.info("Selecione ou gere um dataset validado na barra lateral.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade'."
+        )
     else:
         overview = _request("GET", api_url, "/analytics/overview", params={"dataset_id": selected_dataset})
         if isinstance(overview, dict):
@@ -415,11 +438,15 @@ with tab_analytics:
             if isinstance(cmp, dict) and cmp.get("results"):
                 df_cmp = pd.DataFrame(cmp["results"])
                 st.bar_chart(df_cmp.set_index("group")["value"])
-                st.dataframe(df_cmp, use_container_width=True)
+                st.dataframe(df_cmp, width="stretch")
 
 with tab_ml:
     if not selected_dataset:
         st.info("Selecione e valide um dataset para treinar modelos de Machine Learning.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade'."
+        )
     else:
         st.subheader("Treinamento Comparativo (Baseline vs. 6 Algoritmos)")
         c_seed1, c_seed2 = st.columns(2)
@@ -482,7 +509,7 @@ with tab_ml:
                     split_rows.append({"Modelo": ev["model_name"], "Partição": split_name, "F1-Score": m_val})
 
             df_models = pd.DataFrame(rows)
-            st.dataframe(df_models, use_container_width=True)
+            st.dataframe(df_models, width="stretch")
 
             g1, g2 = st.columns(2)
             with g1:
@@ -505,7 +532,7 @@ with tab_ml:
                     )
                     .properties(height=320)
                 )
-                st.altair_chart(chart_metrics, use_container_width=True)
+                st.altair_chart(chart_metrics, width="stretch")
 
             with g2:
                 st.markdown("**Diagnóstico de Overfitting (F1: Treino vs Validação vs Teste)**")
@@ -522,7 +549,7 @@ with tab_ml:
                     )
                     .properties(height=320)
                 )
-                st.altair_chart(chart_splits, use_container_width=True)
+                st.altair_chart(chart_splits, width="stretch")
 
         seed_exps = st.session_state.get("seed_experiments")
         if isinstance(seed_exps, list) and len(seed_exps) > 1:
@@ -556,7 +583,7 @@ with tab_ml:
                     )
                     .properties(height=300)
                 )
-                st.altair_chart(chart_pr, use_container_width=True)
+                st.altair_chart(chart_pr, width="stretch")
 
             with sc_right:
                 st.markdown("**Resumo Estatístico (Média e Desvio-Padrão entre Seeds)**")
@@ -567,7 +594,7 @@ with tab_ml:
                 )
                 summary_df.columns = ["F1 Média", "F1 Desvio", "PR-AUC Média", "PR-AUC Desvio"]
                 summary_df = summary_df.sort_values("PR-AUC Média", ascending=False)
-                st.dataframe(summary_df, use_container_width=True)
+                st.dataframe(summary_df, width="stretch")
 
                 best_avg = summary_df.index[0]
                 candidates_only = summary_df.drop(index=["dummy_baseline"], errors="ignore")
@@ -579,6 +606,10 @@ with tab_ml:
 
         st.divider()
         st.subheader("Simulador de Risco de Atraso")
+        if not has_active_model:
+            st.info(
+                "Treine um modelo acima ('Treinar Modelos (1 Seed)') para habilitar o simulador de risco de atraso."
+            )
         sc1, sc2, sc3, sc4 = st.columns(4)
         hour = sc1.slider("Hora do dia", 0, 23, 19)
         dow = sc2.slider("Dia da semana (0=Seg..6=Dom)", 0, 6, 5)
@@ -627,11 +658,11 @@ with tab_ml:
 with tab_agent:
     if not selected_dataset:
         st.info("Selecione um dataset validado para conversar com o Copiloto.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade' antes de conversar com o Copiloto."
+        )
     else:
-        if selected_ds_meta and selected_ds_meta.get("validation_status") != "validated":
-            st.warning(
-                "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Validar Dataset' antes de conversar com o Copiloto."
-            )
         chat_key = f"chat_history_{selected_dataset}"
         if chat_key not in st.session_state:
             st.session_state[chat_key] = []
@@ -754,7 +785,16 @@ def _poll_benchmark_job(base_url: str, job_id: str) -> None:
 with tab_bench:
     if not selected_dataset:
         st.info("Selecione um dataset validado para executar o benchmark.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade' antes de rodar o benchmark."
+        )
     else:
+        if not has_active_model:
+            st.warning(
+                "Nenhum modelo de ML treinado está ativo nesta sessão. Vá à aba '3. Machine Learning' e clique em "
+                "'Treinar Modelos (1 Seed)' antes de executar o benchmark para que as perguntas de predição de risco (`risk_prediction`) sejam avaliadas corretamente."
+            )
         bench_mode = st.radio(
             "Modo de Execução",
             ["Teste Rápido (5 perguntas — 1 por categoria)", "Suíte Completa (30 perguntas)"],
