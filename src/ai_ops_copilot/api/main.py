@@ -178,10 +178,13 @@ def create_app(
     app.state.tool_registry = ToolRegistry()
     session_ttl = max(10, min(int(os.getenv("LLM_SESSION_TTL_SECONDS", "1200")), 7200))
     app.state.llm_session_vault = LLMSessionVault(ttl_seconds=session_ttl, max_sessions=200)
-    app.state.benchmark_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    benchmark_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    app.state.benchmark_jobs = benchmark_jobs
     app.state.benchmark_jobs_lock = threading.Lock()
-    app.state.validated_df_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
-    app.state.model_pipeline_cache: OrderedDict[str, Any] = OrderedDict()
+    validated_df_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
+    app.state.validated_df_cache = validated_df_cache
+    model_pipeline_cache: OrderedDict[str, Any] = OrderedDict()
+    app.state.model_pipeline_cache = model_pipeline_cache
     app.state.cache_lock = threading.Lock()
     app.state.train_semaphore = threading.Semaphore(1 if is_cloud else 2)
     app.state.benchmark_semaphore = threading.Semaphore(1 if is_cloud else 2)
