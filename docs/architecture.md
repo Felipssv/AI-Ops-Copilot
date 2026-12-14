@@ -1,9 +1,9 @@
-# AI Ops Copilot — Arquitetura de Software e Contratos Técnicos (Fase 0)
+# AI Ops Copilot — Arquitetura de Software e Contratos Técnicos
 
-> **Status:** Fase 0 — Arquitetura Consolidada do MVP  
-> **Versão:** 1.0.0  
+> **Status:** Arquitetura Consolidada (Fases 0–5 + Branch `upload-on-render`)  
+> **Versão:** 1.1.0 (`upload-on-render`)  
 > **Estilo Arquitetural:** Monólito Modular em Python  
-> **Stack Principal:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · PostgreSQL · Ollama · pytest
+> **Stack Principal:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · XGBoost · CatBoost · PostgreSQL / `InMemoryStore` · Ollama / BYOK (`Fernet`) · pytest
 
 ---
 
@@ -12,11 +12,11 @@
 O **AI Ops Copilot** adota uma arquitetura de **Monólito Modular em Python**, exposta por uma API REST (**FastAPI**) e consumida por uma interface analítica (**Streamlit**).
 
 ### 1.1. Princípios Norteadores
-1. **IA como Componente Controlado:** O LLM local atua exclusivamente como interpretador de intenção, seletor de ferramentas permitidas e sintetizador de respostas fundamentadas. Cálculos, agregações e predições são executados deterministicamente pelo backend.
+1. **IA como Componente Controlado:** O LLM (Ollama local ou provedor BYOK escolhido pelo usuário) atua exclusivamente como interpretador de intenção, seletor de ferramentas permitidas e sintetizador de respostas fundamentadas. Cálculos, agregações e predições são executados deterministicamente pelo backend.
 2. **Fronteiras Explícitas e Desacopladas:** Um único repositório e processo de backend, porém internamente particionado em camadas com contratos tipados via **Pydantic**, evitando acoplamento entre interface visual, regras de negócio, modelos de ML e provedor de LLM.
-3. **Treinamento Separado da Inferência:** O treinamento de modelos (`ml.training`) é um caso de uso assíncrono/experimental que produz artefatos imutáveis (`ModelArtifact`). A inferência (`ml.inference`) apenas carrega artefatos aprovados e executa predições rápidas.
-4. **Execução 100% Local e Privada:** Toda a pilha (API, banco PostgreSQL, armazenamento de CSVs/modelos e runtime de LLM via Ollama) executa em `localhost`, sem envio de dados ou prompts a APIs externas.
-5. **Reprodutibilidade Científica:** Sementes aleatórias (`random_seed`), hashes SHA-256 de datasets, configurações de treino e versões de modelos são persistidos para permitir auditoria e repetição exata de experimentos.
+3. **Treinamento Separado da Inferência:** O treinamento de modelos (`ml.training`) produz artefatos versionados (`ModelArtifact`) confinados em `artifacts/models/`, com semáforo de concorrência e `n_jobs=1` em modo cloud. A inferência (`ml.inference`) carrega artefatos do cache/disco apenas para predições rápidas.
+4. **Local-First por Padrão com Modo Cloud BYOK Isolado:** No modo padrão (`DEPLOY_MODE=local`), toda a pilha (API, PostgreSQL e Ollama) executa em `localhost`. No modo nuvem (`DEPLOY_MODE=cloud`, branch `upload-on-render`), a persistência funciona opcionalmente sem banco via `InMemoryStore` FIFO, sem dados pré-carregados, sem `localStorage` e com chaves BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`) seladas em RAM por `LLMSessionVault` (`Fernet` + token opaco + TTL deslizante).
+5. **Reprodutibilidade Científica:** Sementes aleatórias (`random_seed`), hashes SHA-256 de datasets, configurações de treino e versões de modelos são registrados para permitir auditoria e repetição exata de experimentos.
 
 ---
 
@@ -50,13 +50,14 @@ flowchart TD
         OBS["observability/<br/>Structured Logging · Latency Metrics"]
     end
 
-    subgraph INFRA["Camada de Persistência e Infraestrutura Local"]
-        PG[("PostgreSQL Database<br/>Metadados, Runs, ToolCalls")]
-        FS[("Sistema de Arquivos Local<br/>data/ · artifacts/ · reports/")]
-        OLLAMA[["Runtime Local de LLM<br/>Ollama (localhost:11434)"]]
+    subgraph INFRA["Camada de Persistência, Cofre BYOK e Runtime de LLM"]
+        PG[("PostgreSQL (se POSTGRES_DSN)<br/>ou InMemoryStore FIFO (Cloud)")]
+        FS[("Sistema de Arquivos Local<br/>data/samples · data/generated · artifacts/models")]
+        VAULT["LLMSessionVault<br/>(Fernet em RAM + Token Opaco + TTL)"]
+        OLLAMA[["Runtime LLM<br/>Ollama Local OU BYOK (Gemini/Claude/OpenAI/Groq)"]]
     end
 
-    ST -->|"HTTP REST / JSON"| FA
+    ST -->|"HTTP REST / JSON + X-LLM-Session-Token"| FA
     FA --> UC_DS & UC_AN & UC_ML & UC_AG
     UC_DS --> DOM & DATA
     UC_AN --> DOM & DATA
@@ -64,7 +65,8 @@ flowchart TD
     UC_AG --> DOM & AGENT & EVAL
     DATA & ML & AGENT & EVAL --> OBS
     UC_DS & UC_AN & UC_ML & UC_AG --> PG & FS
-    AGENT -->|"HTTP Local (Adapter)"| OLLAMA
+    FA --> VAULT
+    AGENT -->|"OllamaAdapter / BYOK Adapters"| OLLAMA
 ```
 
 ### 2.2. Fluxo de Execução de uma Pergunta ao Agente
@@ -237,23 +239,21 @@ ai-ops-copilot/
 
 ---
 
-## 4. Arquitetura do LLM Local e do Agente
+## 4. Arquitetura do LLM (Local & BYOK) e do Agente
 
-### 4.1. Desacoplamento do Runtime Local
+### 4.1. Desacoplamento de Runtime e Cofre Efêmero BYOK
 
 ```mermaid
 flowchart TD
-    A["AgentOrchestrator<br/>(Coordena pergunta, contexto e loop de ferramentas)"] --> B["LLMProvider (Protocol / ABC)<br/>(Contrato independente do runtime)"]
-    B --> C["OllamaAdapter<br/>(Cliente HTTP local: http://localhost:11434)"]
+    A["AgentOrchestrator<br/>(Coordena pergunta, contexto e loop de ferramentas)"] --> B["LLMProvider (Protocol)<br/>(Contrato independente do runtime)"]
+    B --> C["OllamaAdapter<br/>(Modo Local: http://127.0.0.1:11434 + Structured JSON)"]
+    B --> F["OpenAICompatibleAdapter & AnthropicAdapter<br/>(Modo Cloud/BYOK: Gemini, OpenAI, Groq, Claude)"]
     B --> D["MockLLMProvider<br/>(Fakes determinísticos para testes automatizados)"]
-    C --> E["Modelo Local Quantizado<br/>(3B a 4B parâmetros — ex.: Qwen2.5 / Llama 3.2)"]
+    V["LLMSessionVault (Fernet RAM + TTL)"] -.->|"Decifra chave apenas por requisição"| F
 ```
 
-- **Escolha Empírica do Modelo Local:** O sistema não fica acoplado a um único peso de modelo. A seleção entre modelos quantizados de 3B a 4B parâmetros será guiada por bateria de testes no hardware disponível (ex.: Ryzen 5 5500 + 16 GB RAM + RX 5500 XT ou Ryzen 7 5825U + 16 GB RAM), avaliando:
-  1. Precisão na escolha de ferramentas e formatação de argumentos.
-  2. Capacidade de respeitar o schema JSON de saída.
-  3. Latência de inferência e consumo de RAM/VRAM (testando execução em CPU e GPU quando suportado).
-- **Garantia de Privacidade:** O endpoint configurado no adaptador deve apontar exclusivamente para endereços locais (`localhost` / `127.0.0.1`). Não haverá *fallback* para APIs remotas.
+- **Modo Local (`DEPLOY_MODE=local`):** usa `OllamaAdapter` apontando estritamente para `localhost`/`127.0.0.1` com **Structured JSON Schema** no decodificador (`qwen2.5:3b` ou similar).
+- **Modo Cloud / BYOK (`DEPLOY_MODE=cloud`):** bloqueia `ollama` no servidor e exige um provedor externo autorizado (`gemini`, `claude`, `openai`, `groq`). Em `POST /api/v1/llm/session`, a chave é validada contra `/v1/models`, cifrada com `Fernet` em RAM e associada a um token opaco (`X-LLM-Session-Token`) com TTL deslizante (padrão `1200s`), permitindo limpar o input do navegador imediatamente.
 
 ### 4.2. Catálogo Fechado de Ferramentas do Agente
 
@@ -261,10 +261,10 @@ O agente só pode solicitar a execução das quatro ferramentas registradas abai
 
 | Nome Lógico | Argumentos de Entrada (Validados via Pydantic) | Saída Determinística |
 |---|---|---|
-| `get_overview` | `dataset_id: str` | Volume total de pedidos, registros válidos, taxa global de atraso (`late_rate`), ticket médio, tempo médio estimado e real de preparo/entrega. |
-| `compare_groups` | `dataset_id: str`, `group_by: Literal["hour_of_day", "day_of_week", "region", "order_category"]`, `metric: Literal["late_rate", "order_count", "avg_delivery_minutes", "avg_prep_minutes", "avg_order_value"]`, `filters: Optional[dict]` | Lista ordenada de grupos contendo chave do grupo (`group`), valor calculado (`value`) e tamanho da amostra (`sample_count`). |
-| `predict_delay_risk` | `model_id: Optional[str]`, `features: OrderPredictionFeatures` (`hour_of_day`, `day_of_week`, `region`, `order_category`, `order_value`, `estimated_prep_minutes`, `estimated_delivery_minutes`) | `is_late` (`bool`), `risk_probability` (`float`), `risk_level` (`low`, `medium`, `high`) e `model_version` (`str`). |
-| `get_model_evaluation` | `model_id: Optional[str]`, `experiment_id: Optional[str]` | Métricas de avaliação no conjunto de teste (Precision, Recall, F1-score, PR-AUC, matriz de confusão) e comparação com a *baseline*. |
+| `get_overview` | `start_date`, `end_date`, `start_hour`, `end_hour`, `filters` (todos opcionais) | Volume total de pedidos, registros válidos, taxa global de atraso (`late_rate`), ticket médio e tempos médios estimados e reais de preparo/entrega/ciclo total. |
+| `compare_groups` | `group_by` (`region`, `order_category`, `vehicle_type`, `weather_condition`, `hour_of_day`, `day_of_week`, `is_weekend`), `metric` ou `metrics` (`late_rate`, `order_count`, `avg_delivery_minutes`, `avg_prep_minutes`, `avg_total_minutes`, `avg_order_value`, `avg_delay_minutes`), filtros/período opcionais | Lista ordenada de grupos contendo chave do grupo (`group`), valor (`value`) e tamanho da amostra (`sample_count`), além de `summary` (`highest`, `lowest`). |
+| `predict_delay_risk` | `model_id: Optional[str]`, `features: OrderPredictionFeatures` (`hour_of_day`, `day_of_week`, `region`, `order_category`, `vehicle_type`, `weather_condition`, `order_value`, `estimated_prep_minutes`, `estimated_delivery_minutes`) | `is_late` (`bool`), `risk_probability` (`float`), `risk_level` (`low`, `medium`, `high`), `model_id` e `model_version` (`str`). |
+| `get_model_evaluation` | `model_id: Optional[str]`, `experiment_id: Optional[str]` | Métricas de avaliação no conjunto de teste (Precision, Recall, F1-score, PR-AUC, ROC-AUC, matriz de confusão) e ranking frente à *baseline*. |
 
 ### 4.3. Controles de Segurança e Confiabilidade do Agente
 - **Allowlist Estrita:** Qualquer tentativa do LLM de invocar ferramenta fora das 4 registradas é bloqueada pelo validador.
@@ -287,7 +287,7 @@ Todas as rotas utilizam prefixo `/api/v1`, comunicação JSON e validação auto
 
 | Método | Endpoint | Responsabilidade |
 |---|---|---|
-| `POST` | `/api/v1/datasets` | Importar arquivo CSV externo |
+| `POST` | `/api/v1/datasets` | Importar CSV com blindagem pré-disco (12 colunas) e corte seguro automático (10 MB / 10k em cloud) |
 | `POST` | `/api/v1/datasets/generate` | Gerar novo dataset sintético reproduzível |
 | `GET` | `/api/v1/datasets` | Listar datasets registrados |
 | `GET` | `/api/v1/datasets/{dataset_id}` | Consultar metadados de um dataset |
@@ -374,7 +374,9 @@ Todas as rotas utilizam prefixo `/api/v1`, comunicação JSON e validação auto
     "hour_of_day": 19,
     "day_of_week": 5,
     "region": "north",
-    "order_category": "restaurant",
+    "order_category": "meal",
+    "vehicle_type": "motorcycle",
+    "weather_condition": "sunny",
     "order_value": 65.90,
     "estimated_prep_minutes": 25,
     "estimated_delivery_minutes": 35
@@ -393,13 +395,17 @@ Todas as rotas utilizam prefixo `/api/v1`, comunicação JSON e validação auto
 }
 ```
 
-### 5.4. Agente de IA (`/agent`)
+### 5.4. Sessão BYOK (`/llm/session`), Agente (`/agent`) e Health (`/health`)
 
 | Método | Endpoint | Responsabilidade |
 |---|---|---|
-| `POST` | `/api/v1/agent/chat` | Enviar pergunta em linguagem natural ao agente |
-| `GET` | `/api/v1/agent/runs/{run_id}` | Consultar trilha completa da execução e ferramentas chamadas |
-| `GET` | `/api/v1/agent/health` | Verificar conectividade e modelo ativo no runtime local |
+| `GET` | `/api/v1/health` | Status da API, `deploy_mode`, `storage_backend` e limites de upload (`max_upload_mb`, `max_upload_rows`) |
+| `POST` | `/api/v1/llm/session` | Validar API Key BYOK no provedor escolhido e emitir token opaco (`LLMSessionVault`) |
+| `GET` | `/api/v1/llm/session` | Consultar status e tempo restante da sessão via `X-LLM-Session-Token` |
+| `DELETE` | `/api/v1/llm/session` | Revogar e apagar imediatamente a sessão da RAM |
+| `POST` | `/api/v1/agent/chat` | Enviar pergunta em linguagem natural ao agente (máx. 2000 chars, janela de histórico limitada) |
+| `GET` | `/api/v1/agent/runs` | Listar histórico de execuções do agente e trilha de ferramentas |
+| `GET` | `/api/v1/agent/health` | Verificar conectividade do runtime ativo (Ollama local ou sessão/cabeçalho BYOK) |
 
 **Exemplo — `POST /api/v1/agent/chat`:**
 ```json
@@ -438,14 +444,13 @@ Todas as rotas utilizam prefixo `/api/v1`, comunicação JSON e validação auto
 }
 ```
 
-### 5.5. Avaliação e Benchmark (`/evaluation`)
+### 5.5. Avaliação e Benchmark (`/benchmarks`)
 
 | Método | Endpoint | Responsabilidade |
 |---|---|---|
-| `POST` | `/api/v1/evaluation/ml` | Executar bateria de avaliação de ML |
-| `POST` | `/api/v1/evaluation/agent` | Executar benchmark das 30 perguntas do agente |
-| `GET` | `/api/v1/evaluation/runs/{run_id}` | Consultar status e sumário da avaliação |
-| `GET` | `/api/v1/evaluation/runs/{run_id}/report` | Obter relatório consolidado da avaliação |
+| `POST` | `/api/v1/benchmarks/agent` | Executar benchmark das 30 perguntas de forma síncrona |
+| `POST` | `/api/v1/benchmarks/agent/jobs` | Iniciar job assíncrono de benchmark em thread (`202 Accepted`, limitado por semáforo) |
+| `GET` | `/api/v1/benchmarks/agent/jobs/{job_id}` | Consultar progresso ao vivo e relatório final do job |
 
 ### 5.6. Contrato Padronizado de Erros
 
@@ -467,22 +472,22 @@ Qualquer falha de validação, regra de negócio ou infraestrutura retorna um en
 
 | Código de Erro | HTTP Status | Cenário de Ocorrência |
 |---|---:|---|
-| `INVALID_FILE_FORMAT` | `400` / `422` | Arquivo enviado não é um CSV válido ou possui estrutura ilegível. |
+| `INVALID_FILE_FORMAT` | `400` / `422` | Arquivo enviado não é um CSV UTF-8 válido, falhou na inspeção de segurança pré-disco ou possui cabeçalho inválido. |
 | `DATASET_NOT_FOUND` | `404` | O `dataset_id` informado não existe no repositório. |
-| `DATASET_NOT_VALIDATED` | `409` | Tentativa de analisar, treinar ou consultar agente sobre dataset ainda não validado. |
-| `INVALID_FEATURES` | `422` | Atributos ausentes, tipos incorretos ou categorias desconhecidas na inferência. |
-| `MODEL_NOT_FOUND` | `404` | O `model_id` solicitado não foi encontrado. |
-| `MODEL_NOT_TRAINED` | `409` | Solicitação de inferência quando nenhum modelo foi treinado/aprovado. |
-| `LLM_UNAVAILABLE` | `503` | Runtime local (Ollama) desligado, inacessível ou em timeout. |
-| `TOOL_EXECUTION_FAILED` | `422` / `500` | Falha na validação de argumentos ou na execução de uma ferramenta do agente. |
-| `INVALID_AGENT_RESPONSE` | `502` | O LLM local retornou estrutura fora do contrato ou sem evidência correspondente. |
-| `EVALUATION_FAILED` | `500` | Erro durante a execução de uma rodada de benchmark. |
+| `DATASET_NOT_VALIDATED` | `400` | Tentativa de analisar, treinar ou consultar agente sobre dataset ainda não validado. |
+| `INVALID_FEATURES` | `400` / `422` | Atributos inválidos, categorias desconhecidas na inferência ou limite de geração sintética excedido em cloud. |
+| `MODEL_NOT_AVAILABLE` | `400` / `404` | Nenhum modelo treinado disponível ou `model_id` inválido. |
+| `TOO_MANY_REQUESTS` | `429` | Já existe um treinamento de ML ou benchmark em execução concorrente. |
+| `LLM_UNAVAILABLE` | `503` | Ollama local desligado, API Key BYOK ausente/inválida, sessão expirada/revogada ou erro no provedor externo. |
+| `INTERNAL_SERVER_ERROR` | `500` | Erro interno inesperado tratado pelo handler global sem vazar stack trace nem segredos. |
 
 ---
 
-## 6. Modelo de Persistência Híbrido
+## 6. Modelo de Persistência Adaptativo (`PostgresStore` / `InMemoryStore`)
 
-A persistência combina **PostgreSQL** (para metadados transacionais e rastreabilidade) e **Arquivos Locais** (para datasets CSV, modelos serializados e relatórios).
+A persistência combina **Arquivos Locais controlados** (`data/samples/`, `data/generated/`, `artifacts/models/`) com seleção automática de repositório:
+- **`PostgresStore` (modo local padrão):** armazena metadados, experimentos, execuções e benchmarks em 6 tabelas no PostgreSQL sempre que `POSTGRES_DSN` estiver configurado e disponível (`STORAGE_BACKEND=auto` ou `postgres`).
+- **`InMemoryStore` FIFO (modo cloud / sem banco):** ativado automaticamente em `DEPLOY_MODE=cloud` sem `POSTGRES_DSN` (ou `STORAGE_BACKEND=memory`), mantendo limites rígidos em memória (ex.: 5 datasets e 3 modelos em cloud) com evicção FIFO que remove também CSVs e `.joblib` antigos do disco.
 
 ### 6.1. Diagrama Entidade-Relacionamento (PostgreSQL)
 
@@ -582,6 +587,8 @@ erDiagram
 | **ADR-03** | Interface de Usuário | Streamlit | Permite construir rapidamente uma interface analítica funcional para demonstração ponta a ponta, mantendo o foco de engenharia no backend, ML e agente. |
 | **ADR-04** | Banco de Dados de Metadados | PostgreSQL | Banco relacional robusto, com suporte nativo a `JSONB`, integridade transacional ACID e excelente aderência a ambientes locais e de produção via `psycopg`. |
 | **ADR-05** | Processamento e ML | pandas, NumPy e scikit-learn | Ferramentas padrão da indústria para dados tabulares e pipelines supervisionados reproduzíveis (`Pipeline`, `ColumnTransformer`), sem complexidade desnecessária de *deep learning*. |
-| **ADR-06** | Runtime de LLM Local | Adaptador Local (inicialmente Ollama) | Garante execução gratuita e 100% privada (`localhost`), permitindo testar diferentes modelos quantizados (3B–4B) através de uma abstração `LLMProvider`. |
+| **ADR-06** | Runtime de LLM | Adaptador Local (Ollama) + BYOK Multi-Provedor | Mantém execução gratuita e privada por padrão via Ollama local e adiciona suporte opcional BYOK (Gemini, Claude, OpenAI, Groq) no modo nuvem sob o mesmo contrato `LLMProvider`. |
 | **ADR-07** | Estratégia de Avaliação do Agente | Benchmark Determinístico Próprio (30 perguntas) | Em vez de usar um LLM para julgar outro LLM sem controle, compara-se a resposta do agente diretamente contra gabaritos calculados pelas funções determinísticas do sistema. |
+| **ADR-08** | Segurança BYOK sem `localStorage` | Cofre Efêmero em RAM (`LLMSessionVault` + Fernet + Token Opaco) | Valida a API Key uma única vez via `/v1/models`, cifra a chave em memória com chave `Fernet` efêmera do processo, limpa o campo do navegador (`clear_on_submit=True`) e usa token opaco temporário com TTL deslizante. |
+| **ADR-09** | Persistência Sem Banco e Upload Seguro em Cloud | `InMemoryStore` FIFO + `inspect_uploaded_csv_bytes` | Permite subir a aplicação em containers sem banco pré-populado, blindando uploads nas 12 colunas oficiais e aplicando corte seguro automático (10 MB / 10.000 linhas) para evitar *OOM* em hosts gratuitos. |
 

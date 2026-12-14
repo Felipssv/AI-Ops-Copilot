@@ -9,6 +9,22 @@ import streamlit as st
 
 load_dotenv()
 DEFAULT_API_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000/api/v1")
+DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").strip().lower()
+
+_PROVIDER_OPTIONS: dict[str, tuple[str, str]] = {
+    "Ollama (Local)": ("ollama", "qwen2.5:3b"),
+    "Google Gemini (API Key)": ("gemini", "gemini-flash-latest"),
+    "Anthropic Claude (API Key)": ("claude", "claude-3-5-haiku-latest"),
+    "OpenAI (API Key)": ("openai", "gpt-4o-mini"),
+    "Groq (API Key)": ("groq", "llama-3.3-70b-versatile"),
+}
+
+_CSV_TEMPLATE_SAMPLE = (
+    "order_id,created_at,region,order_category,vehicle_type,weather_condition,order_value,"
+    "estimated_prep_minutes,estimated_delivery_minutes,actual_prep_minutes,actual_delivery_minutes,is_late\n"
+    "ORD-000001,2026-01-15T19:15:00,central,meal,motorcycle,sunny,120.00,20,25,22,24,False\n"
+    "ORD-000002,2026-01-15T19:30:00,south,snack,scooter,stormy,45.50,12,20,18,32,True\n"
+)
 
 st.set_page_config(
     page_title="AI Ops Copilot",
@@ -28,41 +44,243 @@ def _request(
         with httpx.Client(timeout=timeout) as client:
             resp = client.request(method, url, **kwargs)
         if resp.status_code >= 400:
-            payload = resp.json()
-            err = payload.get("error", {})
-            st.error(f"[{err.get('code', resp.status_code)}] {err.get('message', resp.text)}")
+            try:
+                payload = resp.json()
+            except ValueError:
+                st.error(f"[{resp.status_code}] {resp.text[:300]}")
+                return None
+            if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                err = payload["error"]
+                details = err.get("details") if isinstance(err.get("details"), dict) else {}
+                extra_parts: list[str] = []
+                if details.get("status_code"):
+                    extra_parts.append(f"HTTP {details['status_code']}")
+                if details.get("reason"):
+                    extra_parts.append(str(details["reason"])[:220])
+                extra_suffix = f" ({' — '.join(extra_parts)})" if extra_parts else ""
+                st.error(
+                    f"[{err.get('code', resp.status_code)}] "
+                    f"{err.get('message', resp.text[:300])}{extra_suffix}"
+                )
+            elif isinstance(payload, dict) and "detail" in payload:
+                st.error(f"[{resp.status_code}] {payload['detail']}")
+            else:
+                st.error(f"[{resp.status_code}] {resp.text[:300]}")
             return None
         return resp.json()
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         st.error(f"Erro de comunicação com a API ({url}): {exc}")
         return None
 
 
-st.title("AI Ops Copilot — Operações de Entrega, ML & Agente Local")
+st.title("AI Ops Copilot — Operações de Entrega, ML & Agente IA")
 
 with st.sidebar:
     st.header("Configuração")
-    api_url = st.text_input("URL da API", value=DEFAULT_API_URL)
+    if DEPLOY_MODE == "cloud":
+        api_url = DEFAULT_API_URL
+        st.caption("Modo Cloud: API interna bloqueada para segurança.")
+    else:
+        api_url = st.text_input("URL da API", value=DEFAULT_API_URL)
 
     api_health = _request("GET", api_url, "/health")
-    agent_health = _request("GET", api_url, "/agent/health")
-    if api_health:
-        st.success("API FastAPI: Online")
+    is_cloud_api = (
+        DEPLOY_MODE == "cloud"
+        or (isinstance(api_health, dict) and api_health.get("deploy_mode") == "cloud")
+    )
+    max_rows_limit = (
+        int(api_health.get("max_upload_rows", 10000))
+        if isinstance(api_health, dict)
+        else (10000 if is_cloud_api else 100000)
+    )
+    max_mb_limit = (
+        api_health.get("max_upload_mb", 10.0 if is_cloud_api else 25.0)
+        if isinstance(api_health, dict)
+        else (10.0 if is_cloud_api else 25.0)
+    )
+    has_active_model = bool(
+        (isinstance(api_health, dict) and api_health.get("has_active_model"))
+        or st.session_state.get("last_experiment")
+    )
+
+    if isinstance(api_health, dict):
+        storage_label = (
+            "PostgreSQL"
+            if api_health.get("storage_backend") == "postgres"
+            else "Memória da Sessão (Sem Banco)"
+        )
+        st.success(f"API FastAPI: Online ({storage_label})")
     else:
         st.warning("API FastAPI: Offline")
 
-    if isinstance(agent_health, dict) and agent_health.get("available"):
-        st.success(f"Ollama ({agent_health.get('model_name')}): Online")
-    elif isinstance(agent_health, dict):
-        st.warning(f"Ollama ({agent_health.get('model_name')}): Indisponível")
+    st.divider()
+    st.subheader("Provedor de IA (LLM)")
+    provider_labels = list(_PROVIDER_OPTIONS.keys())
+    default_provider_idx = 1 if is_cloud_api else 0
+    selected_provider_label = st.selectbox(
+        "Escolha como rodar o Agente",
+        options=provider_labels,
+        index=default_provider_idx,
+        key="llm_provider_label",
+    )
+    provider_id, default_model = _PROVIDER_OPTIONS[selected_provider_label]
+    if st.session_state.get("_last_provider_id") != provider_id or "llm_model_input" not in st.session_state:
+        st.session_state["_last_provider_id"] = provider_id
+        st.session_state["llm_model_input"] = default_model
 
+    if provider_id == "ollama":
+        llm_model = st.text_input("Modelo", key="llm_model_input")
+        if is_cloud_api:
+            st.warning(
+                "Ollama local (localhost) não é acessível a partir do servidor em nuvem. "
+                "Escolha Gemini, Claude, OpenAI ou Groq para testar online, ou rode o projeto localmente."
+            )
+        llm_headers: dict[str, str] = {
+            "X-LLM-Provider": "ollama",
+            "X-LLM-Model": llm_model.strip() or default_model,
+        }
+    else:
+        active_session = st.session_state.get("llm_session")
+        sess_status: dict[str, Any] | None = None
+        is_connected = isinstance(active_session, dict) and active_session.get("provider") == provider_id
+        if is_connected and isinstance(active_session, dict):
+            raw_status = _request(
+                "GET",
+                api_url,
+                "/llm/session",
+                headers={"X-LLM-Session-Token": active_session["token"]},
+                timeout=10.0,
+            )
+            if isinstance(raw_status, dict) and raw_status.get("active"):
+                sess_status = raw_status
+            else:
+                st.session_state.pop("llm_session", None)
+                active_session = None
+                is_connected = False
+                st.warning("Sua sessão BYOK expirou ou foi revogada. Conecte sua API Key novamente.")
+
+        if is_connected and isinstance(active_session, dict):
+            avail_models = active_session.get("available_models")
+            if isinstance(avail_models, list) and avail_models:
+                model_options = [str(m) for m in avail_models if str(m).strip()]
+                current_m = str(active_session.get("model_name") or default_model)
+                if current_m and current_m not in model_options:
+                    model_options.insert(0, current_m)
+                sel_key = f"llm_model_select_{provider_id}"
+                if st.session_state.get(sel_key) not in model_options:
+                    st.session_state[sel_key] = model_options[0]
+                llm_model = st.selectbox("Modelo", options=model_options, key=sel_key)
+            else:
+                llm_model = st.text_input("Modelo", key="llm_model_input")
+            rem_s = int((sess_status or {}).get("remaining_seconds", 0))
+            ttl_label = f"{rem_s}s" if rem_s < 60 else f"~{max(1, round(rem_s / 60))} min"
+            st.success(
+                f"Conectado: {provider_id.upper()} ({active_session['key_hint']}) — expira em {ttl_label}"
+            )
+            st.caption(
+                "API Key validada e selada com criptografia efêmera na RAM do servidor. "
+                "O navegador mantém apenas um token opaco temporário."
+            )
+            if st.button("Desconectar / Revogar Chave", width="stretch"):
+                _request(
+                    "DELETE",
+                    api_url,
+                    "/llm/session",
+                    headers={"X-LLM-Session-Token": active_session["token"]},
+                    timeout=10.0,
+                )
+                st.session_state.pop("llm_session", None)
+                st.rerun()
+            llm_headers = {
+                "X-LLM-Session-Token": active_session["token"],
+                "X-LLM-Model": llm_model.strip() or active_session["model_name"],
+            }
+        else:
+            if isinstance(active_session, dict) and active_session.get("provider"):
+                st.caption(
+                    f"Sessão anterior ativa em {str(active_session['provider']).upper()} "
+                    f"({active_session.get('key_hint', '****')}). Conectar aqui substituirá a anterior."
+                )
+            with st.form("byok_connect_form", clear_on_submit=True):
+                form_model = st.text_input(
+                    "Modelo",
+                    value=st.session_state.get("llm_model_input", default_model),
+                )
+                raw_api_key = st.text_input(
+                    f"Sua API Key ({provider_id.upper()})",
+                    type="password",
+                    placeholder="Cole uma única vez para validar e gerar token",
+                )
+                connect_clicked = st.form_submit_button("Validar e Conectar", width="stretch")
+
+            if connect_clicked:
+                clean_key = raw_api_key.strip()
+                clean_model = form_model.strip() or default_model
+                if not clean_key:
+                    st.warning("Informe uma API Key válida antes de conectar.")
+                else:
+                    if isinstance(active_session, dict) and active_session.get("token"):
+                        _request(
+                            "DELETE",
+                            api_url,
+                            "/llm/session",
+                            headers={"X-LLM-Session-Token": active_session["token"]},
+                            timeout=10.0,
+                        )
+                        st.session_state.pop("llm_session", None)
+                    created_sess = _request(
+                        "POST",
+                        api_url,
+                        "/llm/session",
+                        timeout=20.0,
+                        json={
+                            "provider": provider_id,
+                            "model_name": clean_model,
+                            "api_key": clean_key,
+                        },
+                    )
+                    if isinstance(created_sess, dict) and created_sess.get("session_token"):
+                        st.session_state["llm_model_input"] = created_sess.get("model_name", clean_model)
+                        st.session_state["llm_session"] = {
+                            "token": created_sess["session_token"],
+                            "provider": created_sess["provider"],
+                            "model_name": created_sess["model_name"],
+                            "available_models": created_sess.get("available_models", []),
+                            "key_hint": created_sess["key_hint"],
+                            "expires_at": created_sess["expires_at"],
+                        }
+                        st.rerun()
+            st.caption(
+                "Segurança (BYOK): sua chave é validada uma única vez, selada com criptografia efêmera na RAM do servidor "
+                "(TTL automático) e removida imediatamente do navegador."
+            )
+            llm_headers = {
+                "X-LLM-Provider": provider_id,
+                "X-LLM-Model": st.session_state.get("llm_model_input", default_model),
+            }
+
+    agent_health = _request("GET", api_url, "/agent/health", headers=llm_headers)
+    if isinstance(agent_health, dict) and agent_health.get("available"):
+        st.success(f"IA ({agent_health.get('provider', provider_id)} / {agent_health.get('model_name')}): Pronta")
+    elif isinstance(agent_health, dict):
+        reason = agent_health.get("reason") or "Indisponível"
+        st.warning(f"IA ({provider_id}): {reason}")
+
+    st.divider()
     datasets = _request("GET", api_url, "/datasets") or []
     dataset_ids = [d["dataset_id"] for d in datasets] if isinstance(datasets, list) else []
     selected_dataset = st.selectbox(
         "Dataset Ativo",
         options=dataset_ids,
         index=0 if dataset_ids else None,
-        placeholder="Gere ou importe um dataset",
+        placeholder="Nenhum dataset carregado",
+    )
+    selected_ds_meta = next(
+        (d for d in datasets if isinstance(d, dict) and d.get("dataset_id") == selected_dataset),
+        None,
+    )
+    is_selected_validated = bool(
+        selected_ds_meta and selected_ds_meta.get("validation_status") == "validated"
     )
 
 tab_data, tab_analytics, tab_ml, tab_agent, tab_bench = st.tabs(
@@ -76,10 +294,31 @@ tab_data, tab_analytics, tab_ml, tab_agent, tab_bench = st.tabs(
 )
 
 with tab_data:
+    upload_notice = st.session_state.pop("last_upload_notice", None)
+    if isinstance(upload_notice, dict):
+        st.success(f"CSV importado: {upload_notice['dataset_id']} ({upload_notice['records']} registros)")
+        if upload_notice.get("truncated") and upload_notice.get("warning"):
+            st.warning(upload_notice["warning"])
+
+    if not dataset_ids:
+        st.warning(
+            "Nenhum banco de dados ou dataset carregado ainda. "
+            "Para utilizar o Analytics, o Machine Learning e o Copiloto IA, você precisa primeiro "
+            "**enviar o seu arquivo CSV** ao lado, **gerar um dataset sintético** para testes "
+            "ou configurar um **PostgreSQL (`POSTGRES_DSN`)** no ambiente.",
+            icon=":material/database:",
+        )
+
     col1, col2 = st.columns(2)
     with col1:
         st.subheader("Gerar Dataset Sintético")
-        n_orders = st.number_input("Número de pedidos", min_value=100, max_value=100000, value=2000, step=500)
+        n_orders = st.number_input(
+            "Número de pedidos",
+            min_value=100,
+            max_value=max_rows_limit,
+            value=min(2000, max_rows_limit),
+            step=500,
+        )
         seed = st.number_input("Random Seed", min_value=0, value=42, step=1)
         tolerance = st.number_input("Tolerância de atraso (min)", min_value=0, max_value=60, value=5)
         if st.button("Gerar Dataset", type="primary"):
@@ -98,17 +337,37 @@ with tab_data:
                 st.rerun()
 
     with col2:
+        if is_cloud_api:
+            st.caption("Ambiente público de demonstração: não envie dados reais sensíveis ou confidenciais.")
         st.subheader("Importar CSV Externo")
+        st.caption(
+            f"Aceita apenas arquivos `.csv` UTF-8 válidos (limite de {float(max_mb_limit):g} MB e {max_rows_limit:,} linhas; "
+            "arquivos maiores são cortados automaticamente com aviso), com verificação contra binários disfarçados e fórmulas maliciosas."
+        )
+        st.download_button(
+            "Baixar Modelo CSV (12 colunas)",
+            data=_CSV_TEMPLATE_SAMPLE,
+            file_name="modelo_pedidos_ai_ops_copilot.csv",
+            mime="text/csv",
+        )
         uploaded = st.file_uploader("Escolha um arquivo CSV de pedidos", type=["csv"])
         if uploaded is not None and st.button("Enviar CSV"):
+            read_limit = int(float(max_mb_limit) * 1024 * 1024) + 1024
+            uploaded.seek(0)
+            upload_payload = uploaded.read(read_limit)
             res = _request(
                 "POST",
                 api_url,
                 "/datasets",
-                files={"file": (uploaded.name, uploaded.getvalue(), "text/csv")},
+                files={"file": (uploaded.name, upload_payload, "text/csv")},
             )
-            if res:
-                st.success(f"CSV importado: {res['dataset_id']} ({res['records']} registros)")
+            if isinstance(res, dict):
+                st.session_state["last_upload_notice"] = {
+                    "dataset_id": res["dataset_id"],
+                    "records": res["records"],
+                    "truncated": bool(res.get("truncated")),
+                    "warning": res.get("warning"),
+                }
                 st.rerun()
 
     st.divider()
@@ -131,6 +390,10 @@ with tab_data:
 with tab_analytics:
     if not selected_dataset:
         st.info("Selecione ou gere um dataset validado na barra lateral.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade'."
+        )
     else:
         overview = _request("GET", api_url, "/analytics/overview", params={"dataset_id": selected_dataset})
         if isinstance(overview, dict):
@@ -175,11 +438,15 @@ with tab_analytics:
             if isinstance(cmp, dict) and cmp.get("results"):
                 df_cmp = pd.DataFrame(cmp["results"])
                 st.bar_chart(df_cmp.set_index("group")["value"])
-                st.dataframe(df_cmp, use_container_width=True)
+                st.dataframe(df_cmp, width="stretch")
 
 with tab_ml:
     if not selected_dataset:
         st.info("Selecione e valide um dataset para treinar modelos de Machine Learning.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade'."
+        )
     else:
         st.subheader("Treinamento Comparativo (Baseline vs. 6 Algoritmos)")
         c_seed1, c_seed2 = st.columns(2)
@@ -196,9 +463,12 @@ with tab_ml:
                     st.session_state["last_experiment"] = exp
 
         with c_seed2:
-            seeds_text = st.text_input("Seeds para Estudo de Estabilidade (separadas por vírgula)", value="42, 7, 123")
+            seeds_text = st.text_input("Seeds para Estudo de Estabilidade (máx. 5, separadas por vírgula)", value="42, 7, 123")
             if st.button("Comparar Múltiplas Seeds"):
                 parsed_seeds = [int(s.strip()) for s in seeds_text.split(",") if s.strip().isdigit()]
+                if len(parsed_seeds) > 5:
+                    st.warning("Limite máximo de 5 seeds por comparação; executando apenas as 5 primeiras.")
+                    parsed_seeds = parsed_seeds[:5]
                 multi_exps = []
                 for s in parsed_seeds:
                     exp_s = _request(
@@ -239,7 +509,7 @@ with tab_ml:
                     split_rows.append({"Modelo": ev["model_name"], "Partição": split_name, "F1-Score": m_val})
 
             df_models = pd.DataFrame(rows)
-            st.dataframe(df_models, use_container_width=True)
+            st.dataframe(df_models, width="stretch")
 
             g1, g2 = st.columns(2)
             with g1:
@@ -262,7 +532,7 @@ with tab_ml:
                     )
                     .properties(height=320)
                 )
-                st.altair_chart(chart_metrics, use_container_width=True)
+                st.altair_chart(chart_metrics, width="stretch")
 
             with g2:
                 st.markdown("**Diagnóstico de Overfitting (F1: Treino vs Validação vs Teste)**")
@@ -279,7 +549,7 @@ with tab_ml:
                     )
                     .properties(height=320)
                 )
-                st.altair_chart(chart_splits, use_container_width=True)
+                st.altair_chart(chart_splits, width="stretch")
 
         seed_exps = st.session_state.get("seed_experiments")
         if isinstance(seed_exps, list) and len(seed_exps) > 1:
@@ -313,7 +583,7 @@ with tab_ml:
                     )
                     .properties(height=300)
                 )
-                st.altair_chart(chart_pr, use_container_width=True)
+                st.altair_chart(chart_pr, width="stretch")
 
             with sc_right:
                 st.markdown("**Resumo Estatístico (Média e Desvio-Padrão entre Seeds)**")
@@ -324,7 +594,7 @@ with tab_ml:
                 )
                 summary_df.columns = ["F1 Média", "F1 Desvio", "PR-AUC Média", "PR-AUC Desvio"]
                 summary_df = summary_df.sort_values("PR-AUC Média", ascending=False)
-                st.dataframe(summary_df, use_container_width=True)
+                st.dataframe(summary_df, width="stretch")
 
                 best_avg = summary_df.index[0]
                 candidates_only = summary_df.drop(index=["dummy_baseline"], errors="ignore")
@@ -336,6 +606,10 @@ with tab_ml:
 
         st.divider()
         st.subheader("Simulador de Risco de Atraso")
+        if not has_active_model:
+            st.info(
+                "Treine um modelo acima ('Treinar Modelos (1 Seed)') para habilitar o simulador de risco de atraso."
+            )
         sc1, sc2, sc3, sc4 = st.columns(4)
         hour = sc1.slider("Hora do dia", 0, 23, 19)
         dow = sc2.slider("Dia da semana (0=Seg..6=Dom)", 0, 6, 5)
@@ -384,6 +658,10 @@ with tab_ml:
 with tab_agent:
     if not selected_dataset:
         st.info("Selecione um dataset validado para conversar com o Copiloto.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade' antes de conversar com o Copiloto."
+        )
     else:
         chat_key = f"chat_history_{selected_dataset}"
         if chat_key not in st.session_state:
@@ -412,7 +690,10 @@ with tab_agent:
                         with st.expander("Auditoria de Ferramentas (Tool Calls)"):
                             st.json(msg["tool_calls"])
 
-        prompt = st.chat_input("Pergunte algo sobre os pedidos (ex.: Qual região tem maior taxa de atraso?)")
+        prompt = st.chat_input(
+            "Pergunte algo sobre os pedidos (ex.: Qual região tem maior taxa de atraso?)",
+            max_chars=2000,
+        )
         if prompt and prompt.strip():
             history_payload = []
             for m in st.session_state[chat_key][-6:]:
@@ -423,20 +704,22 @@ with tab_agent:
                         for tc in m["tool_calls"]
                     ]
                     content = f"{content} [Ferramenta usada neste turno: {', '.join(used)}]"
-                history_payload.append({"role": m["role"], "content": content})
-            st.session_state[chat_key].append({"role": "user", "content": prompt})
-
-            resp = _request(
-                "POST",
-                api_url,
-                "/agent/chat",
-                json={
-                    "dataset_id": selected_dataset,
-                    "question": prompt,
-                    "history": history_payload,
-                },
-            )
+                history_payload.append({"role": m["role"], "content": content[:4000]})
+            with st.spinner("Consultando ferramentas e gerando resposta..."):
+                resp = _request(
+                    "POST",
+                    api_url,
+                    "/agent/chat",
+                    headers=llm_headers,
+                    timeout=120.0,
+                    json={
+                        "dataset_id": selected_dataset,
+                        "question": prompt,
+                        "history": history_payload,
+                    },
+                )
             if isinstance(resp, dict):
+                st.session_state[chat_key].append({"role": "user", "content": prompt})
                 st.session_state[chat_key].append(
                     {
                         "role": "assistant",
@@ -446,7 +729,7 @@ with tab_agent:
                         "tool_calls": resp.get("tool_calls", []),
                     }
                 )
-            st.rerun()
+                st.rerun()
 
 def _render_benchmark_report(bench: dict[str, Any]) -> None:
     b1, b2, b3 = st.columns(3)
@@ -502,7 +785,16 @@ def _poll_benchmark_job(base_url: str, job_id: str) -> None:
 with tab_bench:
     if not selected_dataset:
         st.info("Selecione um dataset validado para executar o benchmark.")
+    elif not is_selected_validated:
+        st.warning(
+            "O dataset ativo ainda não foi validado. Acesse '1. Datasets & Qualidade' e clique em 'Executar Validação de Qualidade' antes de rodar o benchmark."
+        )
     else:
+        if not has_active_model:
+            st.warning(
+                "Nenhum modelo de ML treinado está ativo nesta sessão. Vá à aba '3. Machine Learning' e clique em "
+                "'Treinar Modelos (1 Seed)' antes de executar o benchmark para que as perguntas de predição de risco (`risk_prediction`) sejam avaliadas corretamente."
+            )
         bench_mode = st.radio(
             "Modo de Execução",
             ["Teste Rápido (5 perguntas — 1 por categoria)", "Suíte Completa (30 perguntas)"],
@@ -516,6 +808,7 @@ with tab_bench:
                 "POST",
                 api_url,
                 "/benchmarks/agent/jobs",
+                headers=llm_headers,
                 timeout=30.0,
                 json={"dataset_id": selected_dataset, "limit_per_category": limit},
             )

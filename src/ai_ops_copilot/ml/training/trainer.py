@@ -36,7 +36,13 @@ def _evaluate_pipeline(model_name: str, pipeline: Pipeline, splits: DatasetSplit
 
     return ModelSplitEvaluation(model_name=model_name, train_metrics=train_metrics, validation_metrics=validation_metrics, test_metrics=test_metrics)
 
-def run_training_experiment(df: pd.DataFrame, dataset_id: str, random_seed: int = 42, experiment_id: str | None = None) -> TrainingResult:
+def run_training_experiment(
+    df: pd.DataFrame,
+    dataset_id: str,
+    random_seed: int = 42,
+    experiment_id: str | None = None,
+    n_jobs: int = -1,
+) -> TrainingResult:
     resolved_id = experiment_id or f"exp_{uuid4().hex[:12]}"
     splits = split_dataset(df, random_seed=random_seed)
 
@@ -50,22 +56,23 @@ def run_training_experiment(df: pd.DataFrame, dataset_id: str, random_seed: int 
 
     candidates = {
         "logistic_regression": LogisticRegression(max_iter=500, random_state=random_seed),
-        "random_forest": RandomForestClassifier(n_estimators=80, max_depth=10, random_state=random_seed, n_jobs=-1),
+        "random_forest": RandomForestClassifier(n_estimators=80, max_depth=10, random_state=random_seed, n_jobs=n_jobs),
         "gradient_boosting": HistGradientBoostingClassifier(max_iter=80, max_depth=6, random_state=random_seed),
-        "knn": KNeighborsClassifier(n_neighbors=11, weights="distance", n_jobs=-1),
+        "knn": KNeighborsClassifier(n_neighbors=11, weights="distance", n_jobs=n_jobs),
         "xgboost": XGBClassifier(
             n_estimators=100,
             max_depth=6,
             learning_rate=0.1,
             random_state=random_seed,
             eval_metric="logloss",
-            n_jobs=-1,
+            n_jobs=n_jobs,
         ),
         "catboost": CatBoostClassifier(
             iterations=120,
             depth=6,
             learning_rate=0.1,
             random_seed=random_seed,
+            thread_count=n_jobs if n_jobs > 0 else -1,
             verbose=0,
             allow_writing_files=False,
         ),

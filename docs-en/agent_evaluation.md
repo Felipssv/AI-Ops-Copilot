@@ -98,3 +98,9 @@ All runs below executed **100% locally on CPU** (**Ollama `qwen2.5:3b`** at `htt
 2. **Code-level validation + protocol self-correction beats prompt engineering alone:** Enforcing `CA-AGENT-02` (`validate_final_turn`) with automatic retries for `INVALID_AGENT_EVIDENCE`, `INVALID_TOOL_ARGUMENTS`, and `_detect_answer_target_mismatch` eliminates hallucinations without relaxing safety.
 3. **Single constant Structured JSON Schema > dynamic schema switching:** Grammar-constrained decoding eliminates malformed JSON and type violations, while keeping one constant schema avoids per-turn GBNF recompilation overhead in Ollama.
 4. **Generalization over memorization:** Every safeguard is derived directly from schema contracts (enums, numeric bounds `0..23`, 7 grouping dimensions), achieving **100.0% (30/30)** with zero benchmark-specific hardcoding.
+
+---
+
+## 6. Multi-Provider BYOK Extension (`upload-on-render`)
+
+On branch `upload-on-render`, the exact same deterministic pipeline (`Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, `CA-AGENT-02`, and `_detect_answer_target_mismatch`) supports **BYOK** cloud adapters (`Gemini`, `Claude`, `OpenAI`, `Groq`) authenticated through `LLMSessionVault` (covered by **33 passing tests** in `pytest -v`). See [`docs-en/render_branch_report.md`](render_branch_report.md) for resolved issues and open BYOK items (including the `gemini-2.5-flash` HTTP 404 deprecation).

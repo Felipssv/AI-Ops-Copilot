@@ -1,15 +1,15 @@
-# AI Ops Copilot — Especificação de Requisitos e Rastreabilidade (Fase 0)
+# AI Ops Copilot — Especificação de Requisitos e Rastreabilidade
 
-> **Status:** Fase 0 — Especificação Consolidada do MVP  
-> **Versão:** 1.0.0  
-> **Domínio:** Análise Operacional de Delivery (Dados Sintéticos)  
-> **Execução:** 100% Local (Sem envio de dados a provedores externos)
+> **Status:** Especificação Consolidada (MVP + Branch `upload-on-render`)  
+> **Versão:** 1.1.0 (`upload-on-render`)  
+> **Domínio:** Análise Operacional de Delivery (Dados Sintéticos e CSV Externo)  
+> **Execução:** Híbrida — 100% Local por padrão (`DEPLOY_MODE=local`) ou Modo Cloud/Render (`DEPLOY_MODE=cloud`) com BYOK efêmero e `InMemoryStore`
 
 ---
 
 ## 1. Visão do Produto e Problema de Negócio
 
-O **AI Ops Copilot** é uma aplicação local de análise operacional e apoio à decisão voltada para operações fictícias de delivery. O sistema combina **engenharia de dados determinística**, **modelos preditivos de Machine Learning** (classificação de risco de atraso) e um **agente de IA baseado em LLM local** integrado a ferramentas analíticas estritamente controladas.
+O **AI Ops Copilot** é uma aplicação de análise operacional e apoio à decisão voltada para operações de delivery. O sistema combina **engenharia de dados determinística**, **modelos preditivos de Machine Learning** (classificação de risco de atraso) e um **agente de IA** (Ollama local no modo padrão ou provedor BYOK escolhido pelo usuário na nuvem) integrado a ferramentas analíticas estritamente controladas.
 
 ### 1.1. Problema de Negócio
 Operações de delivery geram continuamente registros sobre pedidos, regiões, categorias de estabelecimentos, horários de pico, tempos estimados e tempos reais de preparo e entrega. Analisar manualmente esses dados para investigar gargalos operacionais exige consultas repetitivas, cálculos agregados e interpretação contextual.
@@ -21,20 +21,20 @@ O **AI Ops Copilot** resolve esse problema permitindo que um **Analista de Opera
 4. Interaja em linguagem natural com um agente de IA local que aciona ferramentas analíticas determinísticas, retornando respostas fundamentadas em evidências rastreáveis e explicitando hipóteses, recomendações e limitações.
 5. Avalie cientificamente tanto os modelos de ML quanto o comportamento do agente por meio de benchmarks reproduzíveis.
 
-### 1.2. Escopo do MVP
+### 1.2. Escopo Consolidado (MVP + Branch `upload-on-render`)
 
-| Incluído no MVP | Fora do Escopo do MVP |
+| Incluído no Projeto (`upload-on-render`) | Fora do Escopo Atual |
 |---|---|
-| Execução 100% local (aplicação, banco e LLM) | Deploy em nuvem, Kubernetes ou arquitetura distribuída |
-| Um dataset ativo por contexto de análise | Gestão multiempresa (*multi-tenant*) ou RBAC complexo |
-| Dados sintéticos gerados por script reproduzível e importação CSV | Integração com APIs reais (ex.: iFood) ou dados pessoais reais |
+| Execução 100% local padrão (`DEPLOY_MODE=local`) **e** modo demonstração em nuvem (`DEPLOY_MODE=cloud` sem banco obrigatório) | Arquitetura distribuída, Kubernetes ou *auto-scaling* multi-nó |
+| Um dataset ativo por contexto de análise (onboarding vazio em nuvem, sem dados pré-carregados) | Gestão multiempresa (*multi-tenant*) ou RBAC corporativo |
+| Dados sintéticos reproduzíveis e importação CSV blindada (12 colunas, corte seguro em 10 MB / 10k em cloud) | Integração com APIs reais (ex.: iFood) ou armazenamento de dados sensíveis |
 | Classificação supervisionada binária de risco de atraso (`is_late`) | Regressão de tempo exato de entrega no núcleo inicial |
-| Agente único com 4 ferramentas analíticas determinísticas | Sistemas multiagentes autônomos ou execução de ações externas |
+| Agente com 4 ferramentas determinísticas (Ollama local ou BYOK `Gemini`/`Claude`/`OpenAI`/`Groq` com cofre `Fernet` em RAM) | Sistemas multiagentes autônomos ou `localStorage` no navegador |
 | Consultas analíticas parametrizadas e validadas via Pydantic | Execução de SQL arbitrário ou `eval`/`exec` gerado pelo LLM |
 | Benchmark reproduzível de ML e do Agente (30 perguntas) | *Fine-tuning* de modelos de linguagem (LLMs) |
-| Backend em FastAPI e interface em Streamlit | Frontend SPA complexo em React |
-| Persistência local híbrida (PostgreSQL + sistema de arquivos) | Bancos distribuídos ou *vector stores* dedicados no MVP |
-| Logs técnicos estruturados e rastreabilidade local | Plataformas externas pagas de observabilidade |
+| Backend em FastAPI e interface em Streamlit (sem `localStorage`) | Frontend SPA complexo em React |
+| Persistência adaptativa (`PostgreSQL` ou `InMemoryStore` FIFO + sistema de arquivos confinado) | Bancos distribuídos ou *vector stores* dedicados |
+| Logs sanitizados, handler global `500` e 33 testes automatizados | Plataformas externas pagas de observabilidade |
 
 ---
 
@@ -52,7 +52,7 @@ As regras de negócio (RNs) abaixo governam o comportamento de todos os módulos
 | **RN-06** | **Separação Epistemológica na Resposta** | O agente deve distinguir explicitamente entre: **Fato** (métrica calculada pelo backend), **Interpretação** (leitura direta do dado), **Hipótese** (possível causa não comprovada), **Recomendação** (investigação sugerida) e **Limitação** (o que os dados não permitem concluir, ex.: natureza sintética dos dados). Correlação não deve ser apresentada como causalidade. |
 | **RN-07** | **Isolamento entre Treinamento e Inferência** | A aplicação não retreina modelos durante perguntas do usuário ou chamadas de inferência. A inferência consome exclusivamente artefatos previamente treinados, avaliados e versionados (`ModelArtifact`). |
 | **RN-08** | **Imutabilidade de Experimentos e Artefatos** | Execuções de experimentos (`ExperimentRun`), artefatos de modelos (`ModelArtifact`) e rodadas de avaliação (`EvaluationRun`) nunca sobrescrevem registros ou arquivos anteriores, garantindo comparabilidade histórica. |
-| **RN-09** | **Privacidade e Execução Local** | Nenhum prompt, pergunta ou registro de dataset pode ser transmitido a provedores externos de IA. O adaptador de LLM deve operar exclusivamente contra um runtime local (ex.: `localhost` via Ollama). |
+| **RN-09** | **Privacidade Local por Padrão e BYOK Efêmero em Cloud** | No modo local (`DEPLOY_MODE=local`), nenhum dado sai da máquina (`localhost` via Ollama). No modo cloud (`DEPLOY_MODE=cloud`), o usuário conecta sua própria API Key (`BYOK`) por livre escolha: a chave é validada uma vez, selada com criptografia `Fernet` em RAM via `LLMSessionVault`, removida do navegador (`clear_on_submit=True`), expirada por TTL deslizante e nunca gravada em disco, banco, logs ou `localStorage`. |
 | **RN-10** | **Degradação Graciosa (*Graceful Degradation*)** | A indisponibilidade do runtime local de LLM não pode impedir o funcionamento da importação/geração de dados, das consultas analíticas determinísticas nem da inferência ou treinamento de modelos de ML. |
 
 ---
@@ -68,7 +68,7 @@ Os requisitos funcionais estão classificados em:
 | ID | Prioridade | Requisito | Descrição Detalhada |
 |---|---|---|---|
 | **RF-01** | **P0** | Gerar dataset sintético de pedidos | Permitir gerar arquivos CSV sintéticos de pedidos com parâmetros configuráveis (quantidade de registros, `random_seed`, `late_tolerance_minutes`, distribuições e ruído), garantindo reprodutibilidade exata para a mesma semente. |
-| **RF-02** | **P0** | Importar arquivos CSV | Permitir a importação de arquivos CSV externos contendo registros operacionais de pedidos, calculando hash SHA-256 e registrando metadados no banco local. |
+| **RF-02** | **P0** | Importar arquivos CSV com segurança | Importar CSVs externos com inspeção em memória pré-disco (`inspect_uploaded_csv_bytes`), bloqueando binários, scripts/HTML, fórmulas nas 12 colunas e cabeçalhos duplicados, descartando colunas extras, aplicando corte seguro (10 MB / 10k em cloud) e calculando SHA-256. |
 | **RF-03** | **P0** | Validar estrutura e consistência dos dados | Verificar presença de colunas obrigatórias, tipos de dados, unicidade de `order_id`, valores ausentes, intervalos numéricos válidos (ex.: tempos e valores positivos) e consistência temporal/lógica. |
 | **RF-04** | **P0** | Gerar relatório de qualidade do dataset | Produzir e persistir um relatório estruturado contendo `total_records`, `valid_records`, `invalid_records`, lista detalhada de `warnings`/erros por coluna e status final de validação. |
 | **RF-05** | **P0** | Calcular indicadores operacionais | Calcular métricas globais (volume total, taxa de atraso geral, tempos médios estimados vs. reais, ticket médio) e métricas agrupadas por dimensão (`hour_of_day`, `day_of_week`, `region`, `order_category`). |
@@ -87,7 +87,7 @@ Os requisitos funcionais estão classificados em:
 
 | ID | Prioridade | Requisito | Descrição Detalhada |
 |---|---|---|---|
-| **RF-10** | **P0** | Integrar LLM executado localmente | Comunicar-se com runtime local de LLM (inicialmente Ollama) por meio de uma interface abstrata (`LLMProvider`), sem dependência de provedores externos. |
+| **RF-10** | **P0** | Integrar LLM Local e BYOK Efêmero | Comunicar-se com Ollama local (`127.0.0.1`) ou com provedores BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`) via `LLMProvider` + `LLMSessionVault` com tokens opacos e verificação prévia sem gasto de tokens. |
 | **RF-11** | **P0** | Disponibilizar ferramentas analíticas ao agente | Expor ao agente um catálogo fechado de 4 ferramentas determinísticas: `get_overview`, `compare_groups`, `predict_delay_risk` e `get_model_evaluation`. |
 | **RF-12** | **P0** | Validar argumentos e saídas do agente | Validar com Pydantic todos os argumentos solicitados pelo LLM antes de executar qualquer ferramenta (com limite máximo de chamadas por interação, padrão: 3) e validar o contrato JSON da resposta final. |
 | **RF-13** | **P0** | Gerar respostas com evidências e limitações | Estruturar a resposta final contendo texto explicativo (`answer`), lista de evidências verificáveis (`evidence` com `result_reference`), recomendações rotuladas (`recommendations`) e limitações explícitas (`limitations`). |
@@ -111,8 +111,8 @@ Os requisitos funcionais estão classificados em:
 |---|---|---|---|
 | **RNF-01** | **Modularidade** | Separação estrita entre camadas (`domain`, `application`, `data`, `ml`, `agent`, `evaluation`, `persistence`, `api`, `app`). | Módulos de domínio e dados não importam `streamlit` nem dependem de rotas HTTP; a UI consome apenas a camada de API/contratos. |
 | **RNF-02** | **Reprodutibilidade** | Execuções de geração de dados e treinamento de ML devem ser deterministicamente reproduzíveis. | Executar o gerador ou o pipeline de treino duas vezes com a mesma configuração e `random_seed` produz exatamente o mesmo hash de dataset e as mesmas métricas. |
-| **RNF-03** | **Privacidade** | Dados, prompts e respostas permanecem estritamente locais. | Nenhuma requisição de rede externa é disparada durante ingestão, treino, inferência ou chat (verificável via inspeção de configuração e testes com rede isolada). |
-| **RNF-04** | **Segurança** | Proteção contra execução arbitrária e *prompt injection*. | Ausência total de `eval`, `exec` ou SQL dinâmico não parametrizado; ferramentas restritas a um registro explícito (*allowlist*) com validação Pydantic e timeouts configurados. |
+| **RNF-03** | **Privacidade** | Execução local sem rede externa por padrão e isolamento BYOK em nuvem. | Em modo local com Ollama nenhuma requisição externa ocorre; em modo cloud, nenhuma API Key é gravada em disco/banco/`localStorage` nem compartilhada entre sessões. |
+| **RNF-04** | **Segurança** | Proteção contra execução arbitrária, XSS/fórmulas em CSV, path traversal, SSRF e *prompt injection*. | Zero `eval`/`exec`, `.joblib` confinado em `artifacts/models/`, validação em memória das 12 colunas do CSV, `/docs` desabilitado e URL da API bloqueada em `DEPLOY_MODE=cloud`. |
 | **RNF-05** | **Robustez** | Isolamento de falhas de componentes externos ou arquivos inválidos. | Queda ou timeout do Ollama retorna erro estruturado `LLM_UNAVAILABLE` sem derrubar a API FastAPI nem afetar endpoints de `/datasets`, `/analytics` ou `/ml`. |
 | **RNF-06** | **Testabilidade** | Cobertura automatizada de regras de negócio, contratos e fluxos críticos. | Suíte `pytest` executável localmente com testes unitários, de integração (usando *mocks* para LLM na suíte rápida) e ponta a ponta (E2E). |
 | **RNF-07** | **Rastreabilidade** | Identificação completa de linhagem para previsões, experimentos e respostas. | Todo `ModelArtifact` aponta para um `ExperimentRun` e `Dataset` (com hash); todo `AgentRun` registra `ToolCall`s, argumentos, referências de evidência e modelo utilizado. |
@@ -223,16 +223,13 @@ A tabela abaixo conecta cada Requisito Funcional (RF) aos módulos arquiteturais
 
 ---
 
-## 8. Definição de Pronto (Definition of Done — DoD) do MVP
+## 8. Definição de Pronto (Definition of Done — Branch `upload-on-render`)
 
-O MVP do **AI Ops Copilot** será considerado concluído quando qualquer avaliador técnico puder, em ambiente local e seguindo exclusivamente as instruções do `README.md`:
+O projeto na branch `upload-on-render` atende aos critérios abaixo quando executável segundo o [`README.md`](../README.md) e [`docs/render_branch_report.md`](render_branch_report.md):
 
-1. Inicializar o ambiente e executar a suíte de testes automatizados (`pytest`) com aprovação integral.
-2. Gerar um dataset sintético reproduzível ou importar um CSV e visualizar seu relatório de validação e qualidade.
-3. Consultar indicadores operacionais gerais e agrupados com exatidão determinística.
-4. Executar o treinamento e avaliação comparativa entre a *baseline* e o classificador de risco de atraso, gerando artefatos versionados sem vazamento de dados.
-5. Realizar previsões de risco de atraso para novos pedidos utilizando um modelo carregado.
-6. Fazer perguntas em linguagem natural ao agente com LLM local e inspecionar quais ferramentas foram acionadas e quais evidências numéricas sustentam a resposta.
-7. Executar o benchmark científico (ML e Agente) e consultar os relatórios desagregados por categoria.
-8. Confirmar que nenhuma chamada de inferência ou dados operacionais são enviados para fora da máquina local.
+1. Executar a suíte completa de testes automatizados (`pytest -v`) com **33/33 testes aprovados**.
+2. Iniciar em `DEPLOY_MODE=cloud` sem banco PostgreSQL (`STORAGE_BACKEND=memory`), exibindo estado inicial vazio com instruções claras de onboarding e `/docs` bloqueado.
+3. Rejeitar arquivos binários/maliciosos no upload antes de tocar o disco e aplicar corte seguro automático com aviso quando um CSV válido exceder 10 MB ou 10.000 linhas em cloud.
+4. Conectar uma chave BYOK via token opaco (`LLMSessionVault`) com limpeza imediata do campo no navegador, expiração por TTL e revogação manual.
+5. Executar o pipeline completo (validação -> analytics -> ML com `n_jobs=1` -> inferência -> copiloto -> benchmark) tanto no modo cloud quanto no modo local com Ollama e PostgreSQL.
 

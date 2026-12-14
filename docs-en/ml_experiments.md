@@ -46,7 +46,7 @@ In [`src/ai_ops_copilot/ml/training/trainer.py`](../src/ai_ops_copilot/ml/traini
 ### 3.2. Variable Parameters (Per Experiment)
 - **`random_seed`:** Controls both `split_dataset` shuffling and estimator `random_state`.
 - **Dataset (`dataset_id`):** Switch seamlessly between synthetic datasets and real-world adapted Kaggle data (`43,862` orders).
-- **Versioned artifacts (`.joblib`):** Every `POST /api/v1/ml/experiments` run persists an immutable `.joblib` pipeline in `artifacts/models/` and updates PostgreSQL (`ml_models`) marking the new champion `is_active = TRUE`.
+- **Versioned artifacts (`.joblib`) & Cloud Guards:** Every `POST /api/v1/ml/experiments` run persists an immutable `.joblib` pipeline confined inside `artifacts/models/` (path-traversal guarded in `load_model_pipeline`) and records metadata in `PostgresStore` or FIFO `InMemoryStore` (which deletes evicted `.joblib` files from disk). In `DEPLOY_MODE=cloud`, training enforces `n_jobs=1` and a concurrency semaphore, while the UI Multi-Seed study is capped at 5 seeds.
 
 ---
 
@@ -58,11 +58,9 @@ In **Tab 3 (Machine Learning)** of `app/dashboard.py`:
 
 ---
 
-## 5. Local LLM Agent Runtime Parameters (Ollama)
+## 5. LLM Agent Runtime Parameters (Local Ollama & Cloud BYOK)
 
-Unlike tabular ML models, the local LLM (`qwen2.5:3b` via `OllamaAdapter`) has frozen weights at runtime. Its reliability is governed by deterministic scaffolding and runtime tuning:
-- **`temperature = 0.0`:** Deterministic decoding for consistent JSON tool calls and faithful reading of numerical outputs.
-- **Structured JSON Schema (`format`):** Grammar-constrained decoding derived from domain enums (`AllowedToolName`, `EvidenceType`, `Region`, `OrderCategory`, `VehicleType`, `WeatherCondition`).
-- **`num_ctx = 4096` + `keep_alive = "30m"` + HTTP Keep-Alive (`httpx.Client`):** Prevents context truncation while keeping the model warm in RAM.
-- **Bounded Conversational Window (`max_history_messages = 6`):** Preserves recent chat turns without degrading CPU latency.
-- **Pre-LLM Deterministic Resolvers:** `Context Resolver`, `Time Resolver`, and `QueryFunnel` (`SELECT` + `WHERE` + `GROUP BY` + schema warnings).
+Unlike tabular ML models, LLMs operate with frozen weights at runtime under a unified `LLMProvider` protocol:
+- **Local Mode (`OllamaAdapter` with `qwen2.5:3b`):** `temperature = 0.0`, grammar-constrained **Structured JSON Schema** (`format`), `num_ctx = 4096`, `keep_alive = "30m"`, and persistent HTTP Keep-Alive (`httpx.Client`).
+- **Cloud / BYOK Mode (`OpenAICompatibleAdapter` for `Gemini`, `OpenAI`, `Groq` and `AnthropicAdapter` for `Claude`):** keys are verified once via `/v1/models`, sealed in RAM inside `LLMSessionVault` (`Fernet` + opaque token + `1200s` sliding TTL), and handled with wrapped JSON extraction and consecutive-role normalization.
+- **Shared Deterministic Scaffolding:** Bounded Conversational Window (`max_history_messages = 6`), `Context Resolver`, `Time Resolver`, and `QueryFunnel` (`SELECT` + `WHERE` + `GROUP BY` + schema warnings).

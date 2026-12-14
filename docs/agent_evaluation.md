@@ -41,7 +41,7 @@ Implementadas em [`src/ai_ops_copilot/agent/tools/registry.py`](../src/ai_ops_co
 | `is_weekend` | `bool` | `True` (`day_of_week` em `{5, 6}`), `False` (`0..4`) | *fim de semana / finais de semana* (`True`), *dias úteis* (`False`) |
 | `hour_of_day` | `int` | `0` até `23` (`dt.dt.hour`, onde `11` cobre `11:00:00` a `11:59:59`) | Extraído via `Time Resolver` (`start_hour`, `end_hour`) |
 
-> **Regra de Segurança do Funil:** Quando o usuário pede para agrupar por uma dimensão (ex.: `group_by="region"`), o `apply_funnel_to_tool_request` aplica filtros de outras dimensões/tempo (ex.: `hour=11`, `order_category="restaurant"`), mas nunca filtra pela própria dimensão agrupada.
+> **Regra de Segurança do Funil:** Quando o usuário pede para agrupar por uma dimensão (ex.: `group_by="region"`), o `apply_funnel_to_tool_request` aplica filtros de outras dimensões/tempo (ex.: `hour=11`, `order_category="meal"`), mas nunca filtra pela própria dimensão agrupada.
 
 ---
 
@@ -132,3 +132,12 @@ Todos os testes abaixo foram executados localmente em CPU (**Ollama `qwen2.5:3b`
 2. **Validação em código + autocorreção de protocolo > confiar no prompt:** manter `CA-AGENT-02` estrito (`validate_final_turn`) com retry de protocolo (`INVALID_AGENT_EVIDENCE`), recuperação de `INVALID_TOOL_ARGUMENTS` e trava de fidelidade factual (`_detect_answer_target_mismatch`) corrigiu falhas sem relaxar segurança nem rastreabilidade.
 3. **Structured JSON Schema no decodificador > regras de texto no prompt:** tipar `tool_name`, `action`, `evidence.type` e `features` (`integer`, `number`, `enum`) via JSON Schema no Ollama resolveu de forma definitiva e agnóstica a dados os erros de JSON truncado/comentado.
 4. **Generalização antes de memorização:** cada ajuste foi desenhado sobre contratos do schema (faixas numéricas `0..23`, enums de domínio, extração sintática de `GROUP BY` nas 7 dimensões), atingindo **100,0% (30/30)** sem nenhuma regra acoplada às frases específicas do benchmark.
+
+---
+
+## 7. Extensão Multi-Provedor na Branch `upload-on-render` (BYOK)
+
+Na branch `upload-on-render`, os mesmos resolvedores determinísticos (`Context Resolver`, `Time Resolver`, `QueryFunnel`), projeções (`Result Slicer`), contratos (`CA-AGENT-02`) e trava factual (`_detect_answer_target_mismatch`) passaram a atender também adaptadores **BYOK** em nuvem (`Gemini`, `Claude`, `OpenAI` e `Groq`) via `LLMSessionVault` (validados por **33 testes automatizados** na suíte `pytest`).
+
+- **Nota de escopo empírico:** os resultados de `100,0% (30/30)` na Seção 6 referem-se à suíte medida localmente em CPU com Ollama `qwen2.5:3b`.
+- **Pendências abertas em BYOK (documentadas em [`docs/render_branch_report.md`](render_branch_report.md)):** ajuste do modelo padrão do Gemini (`gemini-2.5-flash` descontinuado em dez/2026 -> `gemini-flash-latest`), parse direto de `error.message` em erros JSON externos e bateria operacional ao vivo com chaves reais dos 4 provedores.

@@ -95,8 +95,12 @@ $$
 
 ---
 
-## 5. Data Validation and Quality Rules (`data.validation`)
+## 5. Upload Security & Data Quality Rules (`data.ingestion` & `data.validation`)
 
+0. **Level 0 — Pre-Disk Upload Hardening (`inspect_uploaded_csv_bytes`):**
+   - Rejects path traversal, non-`.csv` extensions, disallowed MIME types, empty payloads, `\x00` null bytes, non-UTF-8 text, and disguised binary/script headers (`MZ`, `\x7fELF`, `PK\x03\x04`, `%PDF`, PNG/JPEG/GIF, HTML, `<script`, `<?php`, `#!/`).
+   - Enforces `<= 50` columns, rejects duplicate headers, drops extra columns silently via `usecols`, and inspects all **12 official columns** (`<= 128` chars/cell, no HTML/`<script>`/`javascript:`, no formula prefixes in text fields, valid numeric values in numeric columns, and allowed booleans in `is_late`).
+   - Caps streaming upload at **10 MB** / **10,000 rows** in cloud mode (`25 MB` / `100,000` local), truncating larger valid CSVs at the last complete `\n` with an explicit API/UI `warning`.
 1. **Level 1 — Structural Check (Blocking):** UTF-8 readable CSV containing all **12 required columns**. Missing columns raise `INVALID_FILE_FORMAT`.
 2. **Level 2 — Vectorized Row-Level Rules (6 checks):**
    - `missing_values`: `null`, `NaN`, or blank string in any required column.

@@ -5,7 +5,11 @@ from pydantic import ValidationError
 
 from ai_ops_copilot.data.generator import generate_synthetic_orders_df
 from ai_ops_copilot.domain.datasets import SyntheticDatasetConfig
-from ai_ops_copilot.domain.exceptions import DatasetNotFoundError
+from ai_ops_copilot.domain.exceptions import (
+    DatasetNotFoundError,
+    InvalidFeaturesError,
+    InvalidFileFormatError,
+)
 from ai_ops_copilot.domain.ml import RiskLevel
 from ai_ops_copilot.domain.orders import (
     ALLOWED_ML_FEATURES,
@@ -108,3 +112,9 @@ def test_ca_ml_03_artifact_persistence_and_inference_contract(tmp_path: Path) ->
 
     with pytest.raises(DatasetNotFoundError):
         load_model_pipeline(tmp_path / "inexistente.joblib")
+
+    # Confinamento de diretório e validação de model_id na persistência de artefatos
+    with pytest.raises(InvalidFeaturesError):
+        save_model_pipeline(res.best_pipeline, tmp_path, "../escape")
+    with pytest.raises(InvalidFileFormatError):
+        load_model_pipeline(artifact_path, allowed_dir=tmp_path / "other_subdir")

@@ -1,9 +1,9 @@
 # AI Ops Copilot — Software Architecture and Technical Contracts
 
-> **Status:** Consolidated Architecture (Phases 0–5 Implemented)  
-> **Version:** 1.0.0  
+> **Status:** Consolidated Architecture (Phases 0–5 + Branch `upload-on-render`)  
+> **Version:** 1.1.0 (`upload-on-render`)  
 > **Architectural Style:** Modular Monolith in Python  
-> **Core Stack:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · XGBoost · CatBoost · PostgreSQL · Ollama · pytest
+> **Core Stack:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · XGBoost · CatBoost · PostgreSQL / `InMemoryStore` · Ollama / BYOK (`Fernet`) · pytest
 
 ---
 
@@ -12,11 +12,11 @@
 **AI Ops Copilot** adopts a **Modular Monolith** architecture in Python, exposed via a REST API (**FastAPI**) and consumed by an interactive analytics dashboard (**Streamlit**).
 
 ### 1.1. Guiding Principles
-1. **AI as a Controlled Component:** The local LLM acts strictly as an intent interpreter, tool selector, and grounded response synthesizer. All calculations, aggregations, and ML predictions are executed deterministically by the backend.
-2. **Explicit, Decoupled Boundaries:** A single repository and backend process internally partitioned into clean layers connected by typed **Pydantic** contracts, preventing coupling between UI, business rules, ML pipelines, and the LLM provider.
-3. **Training Isolated from Inference:** Model training (`ml.training`) is an offline/experimental workflow producing immutable versioned artifacts (`ModelArtifact`). Online inference (`ml.inference`) only loads approved artifacts from cache/disk.
-4. **100% Local and Private Execution:** The entire stack (FastAPI, PostgreSQL, local CSV/model storage, and Ollama LLM runtime) runs on `localhost` / `127.0.0.1` with zero external API calls.
-5. **Scientific Reproducibility:** Random seeds (`random_seed`), SHA-256 dataset hashes, training configurations, and model versions are persisted in PostgreSQL for full auditability.
+1. **AI as a Controlled Component:** The LLM (local Ollama or user-provided BYOK adapter) acts strictly as an intent interpreter, tool selector, and grounded response synthesizer. All calculations, aggregations, and ML predictions execute deterministically on the backend.
+2. **Explicit, Decoupled Boundaries:** A single repository and backend process internally partitioned into clean layers connected by typed **Pydantic** contracts, preventing coupling between UI, business rules, ML pipelines, and LLM providers.
+3. **Training Isolated from Inference:** Model training (`ml.training`) produces versioned artifacts (`ModelArtifact`) confined to `artifacts/models/`, with concurrency semaphores and `n_jobs=1` in cloud mode. Online inference (`ml.inference`) loads artifacts from cache/disk for fast predictions.
+4. **Local-First Default with Isolated Cloud BYOK Mode:** In `DEPLOY_MODE=local`, the entire stack (FastAPI, PostgreSQL, Ollama) runs on `localhost` / `127.0.0.1`. In `DEPLOY_MODE=cloud` (`upload-on-render`), the app runs DB-optional via FIFO `InMemoryStore`, empty onboarding, zero `localStorage`, and BYOK keys (`Gemini`, `Claude`, `OpenAI`, `Groq`) sealed in RAM by `LLMSessionVault` (`Fernet` + opaque token + sliding TTL).
+5. **Scientific Reproducibility:** Random seeds (`random_seed`), SHA-256 dataset hashes, training configurations, and model versions are recorded for full auditability.
 
 ---
 
@@ -42,16 +42,17 @@ flowchart TD
         EVAL["evaluation/<br/>30-Question Benchmark · Runners · Reports"]
     end
 
-    subgraph INFRA["Local Persistence & Infrastructure"]
-        PG[("PostgreSQL Database<br/>Metadata, Runs, ToolCalls (JSONB)")]
-        FS[("Local Filesystem<br/>data/ · artifacts/")]
-        OLLAMA[["Local LLM Runtime<br/>Ollama (127.0.0.1:11434)"]]
+    subgraph INFRA["Persistence, Ephemeral BYOK Vault & LLM Runtime"]
+        PG[("PostgreSQL (if POSTGRES_DSN)<br/>or InMemoryStore FIFO (Cloud)")]
+        FS[("Local Filesystem<br/>data/ · artifacts/models/")]
+        VAULT["LLMSessionVault<br/>(Fernet RAM Seal + Opaque Token + TTL)"]
+        OLLAMA[["LLM Runtime<br/>Local Ollama OR BYOK (Gemini/Claude/OpenAI/Groq)"]]
     end
 
-    ST -->|"HTTP REST / JSON"| FA
+    ST -->|"HTTP REST / JSON + X-LLM-Session-Token"| FA
     FA --> DOM & DATA & ML & AGENT & EVAL
-    FA --> PG & FS
-    AGENT -->|"Local HTTP (Structured JSON Schema)"| OLLAMA
+    FA --> PG & FS & VAULT
+    AGENT -->|"OllamaAdapter / BYOK Adapters"| OLLAMA
 ```
 
 ### 2.2. Agent Question Execution Flow
@@ -116,9 +117,9 @@ flowchart LR
 | `ml` | Leak-free preprocessing, 7-model training, evaluation metrics, `.joblib` registry, inference. | Access HTTP routes or retrain models during inference calls. |
 | `agent` | Local Ollama adapter (Structured JSON), 4-tool allowlist, pre-LLM resolvers (`Context`, `Time`, `QueryFunnel`), `Result Slicer`, evidence & factual fidelity guards. | Compute metrics inside the LLM or run arbitrary SQL/code. |
 | `evaluation` | Reproducible 30-question benchmark across 5 categories with progress callback. | Alter reference rules to favor the evaluated model. |
-| `persistence` | PostgreSQL (`psycopg` v3, `JSONB`, `TIMESTAMPTZ`) storage for datasets, experiments, models, agent runs, and benchmarks. | Contain business classification rules or statistical logic. |
-| `api` | FastAPI `/api/v1` REST endpoints, global domain error handler, async benchmark job manager, in-memory DataFrame/pipeline cache. | Embed complex domain math inside route handlers. |
-| `app` | Interactive 5-tab Streamlit dashboard consuming `/api/v1/*` with `@st.fragment` async benchmark polling. | Access PostgreSQL directly or reimplement backend calculations. |
+| `persistence` | Adaptive `PostgresStore` (`psycopg` v3, `JSONB`) and `InMemoryStore` FIFO (evicting old CSV/`.joblib` files in DB-free cloud mode). | Contain business classification rules or statistical logic. |
+| `api` | FastAPI `/api/v1` REST endpoints, `/llm/session` vault routes, `/docs` disabled & global 500 handler in cloud, semaphores, bounded caches. | Embed complex domain math inside route handlers. |
+| `app` | Interactive 5-tab Streamlit dashboard (BYOK opaque token sidebar, SSRF lock in cloud, `@st.fragment` async polling, zero `localStorage`). | Access PostgreSQL directly or store raw API keys after connect. |
 
 ---
 
@@ -145,8 +146,9 @@ flowchart LR
 
 | Domain | Method & Endpoint | Responsibility |
 |---|---|---|
-| **Health** | `GET /api/v1/health` | API liveness check |
-| **Datasets** | `POST /api/v1/datasets/generate`, `POST /api/v1/datasets`, `GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `POST /api/v1/datasets/{id}/validate`, `GET /api/v1/datasets/{id}/quality` | Synthetic generation, CSV upload, SHA-256 tracking, 6-rule quality validation |
+| **Health** | `GET /api/v1/health` | API status, `deploy_mode`, `storage_backend`, `max_upload_mb`, `max_upload_rows` |
+| **BYOK Session** | `POST/GET/DELETE /api/v1/llm/session` | Validate BYOK API key via `/v1/models`, issue opaque token (`Fernet` in RAM + TTL), query TTL, revoke session |
+| **Datasets** | `POST /api/v1/datasets/generate`, `POST /api/v1/datasets`, `GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `POST /api/v1/datasets/{id}/validate`, `GET /api/v1/datasets/{id}/quality` | Synthetic generation, hardened 12-col CSV upload with safe 10 MB / 10k truncation, SHA-256 tracking, 6-rule validation |
 | **Analytics** | `GET /api/v1/analytics/overview`, `GET /api/v1/analytics/late-rate`, `GET /api/v1/analytics/groups` | Deterministic operational KPIs and group comparisons |
 | **ML** | `POST /api/v1/ml/experiments`, `GET /api/v1/ml/experiments/{id}`, `POST /api/v1/ml/predict` | 7-model training comparison and single-order delay risk inference |
 | **Agent** | `GET /api/v1/agent/health`, `POST /api/v1/agent/chat`, `GET /api/v1/agent/runs` | Local Ollama health check, conversational analytics with sliding-window history, execution audit trail |
@@ -163,5 +165,7 @@ flowchart LR
 | **ADR-03** | Analytics UI | Streamlit | Rapid end-to-end interactive dashboard with native Altair charts and `@st.fragment` async polling. |
 | **ADR-04** | Metadata Database | PostgreSQL (`psycopg` v3) | Native `JSONB` support for nested reports/tool calls, ACID integrity, and production-grade reliability. |
 | **ADR-05** | Data & ML Stack | pandas, NumPy, scikit-learn, XGBoost, CatBoost | Industry-standard tabular pipelines (`ColumnTransformer`, `Pipeline`) with leak-free reproducibility. |
-| **ADR-06** | Local LLM Runtime | Ollama Adapter (`127.0.0.1`) | 100% private, zero-cost local execution with native Structured JSON Schema decoding via `LLMProvider`. |
+| **ADR-06** | LLM Runtime | Local Ollama + Multi-Provider BYOK | Keeps 100% private zero-cost local execution by default while supporting optional BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`) under the same `LLMProvider` protocol. |
 | **ADR-07** | Agent Evaluation | Deterministic 30-Question Benchmark | Evaluates tool selection, `CA-AGENT-02` evidence traceability, limitation recognition, and latency objectively against deterministic ground truth. |
+| **ADR-08** | BYOK Key Protection | Ephemeral `LLMSessionVault` (`Fernet` + Opaque Token + TTL) | Validates keys once via `/v1/models`, encrypts them in RAM under an ephemeral key, clears browser inputs (`clear_on_submit=True`), and rejects raw key persistence. |
+| **ADR-09** | Cloud DB-Free Ops & Upload Defense | `InMemoryStore` FIFO + `inspect_uploaded_csv_bytes` | Runs without pre-seeded DBs while defending against disguised binaries, 12-col payloads, and OOM via safe 10 MB / 10k truncation. |

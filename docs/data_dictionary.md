@@ -104,7 +104,16 @@ A partir das colunas brutas, os módulos `data` e `ml.preprocessing` derivam atr
 
 ---
 
-## 5. Regras de Validação e Qualidade de Dados (`data.validation`)
+## 5. Regras de Segurança no Upload e Qualidade de Dados (`data.ingestion` & `data.validation`)
+
+Antes de gravar qualquer arquivo enviado via `POST /api/v1/datasets`, `inspect_uploaded_csv_bytes` aplica uma barreira pré-disco em memória, seguida pelos três níveis de validação analítica:
+
+### 5.0. Nível 0 — Blindagem Pré-Disco de Upload (`data.ingestion.csv_loader`)
+- **Identificação e formato:** rejeita path traversal (`..`, `/`, `\`), exige extensão `.csv`, MIME permitido e arquivo não vazio.
+- **Assinaturas binárias/scripts e bytes nulos:** bloqueia cabeçalhos `MZ`, `\x7fELF`, `PK\x03\x04`, `%PDF`, PNG/JPEG/GIF, HTML, `<script`, `<?php`, shebang `#!/` e qualquer `\x00`, além de exigir UTF-8 válido (`utf-8-sig`).
+- **Limites de DoS e corte seguro automático:** no modo cloud, o streaming interrompe em `10 MB` (`25 MB` local) e o corte por tamanho recua até a última quebra de linha (`\n`) completa; arquivos com mais de `10.000` linhas (`100.000` local) têm o excedente cortado, retornando `truncated: true` e `warning` explícito. Rejeita cabeçalhos com `> 50` colunas ou colunas duplicadas antes do Pandas.
+- **Descarte de colunas extras:** lê e persiste exclusivamente as **12 colunas oficiais (`REQUIRED_ORDER_COLUMNS`)**, descartando quaisquer colunas extras em qualquer posição.
+- **Inspeção nas 12 colunas oficiais:** barra células `> 128` caracteres e payloads `<script`/`javascript:`/HTML em qualquer coluna; bloqueia prefixos de fórmula (`=`, `+`, `-`, `@`, `\t`, `\r`) em campos textuais, exige valores numéricos válidos nas colunas numéricas e tokens booleanos permitidos em `is_late`.
 
 Quando um dataset é submetido à validação (`POST /api/v1/datasets/{dataset_id}/validate`), o validador aplica três níveis de verificação:
 
@@ -158,7 +167,7 @@ Para que o classificador de ML e as ferramentas analíticas do agente encontrem 
    - Os tempos reais partem dos tempos estimados somados a desvios estocásticos influenciados por:
      - **Sobrecarga de horário de pico** (especialmente 12h–13h e 19h–21h);
      - **Efeito de final de semana** (`is_weekend`);
-     - **Complexidade do pedido** (pedidos com `order_value` elevado em `restaurant` ou `market` sofrem maior variância de preparo);
+     - **Complexidade do pedido** (pedidos com `order_value` elevado em `meal` ou `buffet` sofrem maior variância de preparo);
      - **Penalidade logística regional** (ex.: regiões mais congestionadas em horários de pico);
      - **Ruído aleatório irreducível** (simulando imprevistos não observados nas features, garantindo que nenhum modelo alcance 100% de acurácia artificial).
 4. **Balanceamento de Classes:**
@@ -166,9 +175,9 @@ Para que o classificador de ML e as ferramentas analíticas do agente encontrem 
 
 ---
 
-## 7. Dicionário das Entidades de Metadados (PostgreSQL)
+## 7. Dicionário das Entidades de Metadados (PostgreSQL / `InMemoryStore`)
 
-Além do CSV de pedidos, o banco PostgreSQL local armazena seis tabelas de metadados e rastreabilidade:
+Além do CSV de pedidos, os metadados e rastreabilidade são gravados nas seis tabelas do PostgreSQL local (ou mantidos em memória no `InMemoryStore` com evicção FIFO quando executado em `DEPLOY_MODE=cloud` sem banco):
 
 ### 7.1. Tabela `datasets` (`Dataset`)
 | Campo | Tipo PostgreSQL | Descrição |

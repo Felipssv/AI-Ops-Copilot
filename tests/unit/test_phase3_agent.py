@@ -1,5 +1,8 @@
 from datetime import datetime
 
+import json
+
+import httpx
 import pytest
 
 from ai_ops_copilot.agent.orchestration import (
@@ -10,8 +13,19 @@ from ai_ops_copilot.agent.orchestration import (
     resolve_time_expression,
     slice_tool_result_for_llm,
 )
-from ai_ops_copilot.agent.runtime import MockLLMProvider
-from ai_ops_copilot.agent.runtime.llm_provider import build_ollama_turn_json_schema
+from ai_ops_copilot.agent.runtime import (
+    ALLOWED_LLM_PROVIDERS,
+    AnthropicAdapter,
+    LLMSessionVault,
+    MockLLMProvider,
+    OpenAICompatibleAdapter,
+    create_llm_provider,
+    pick_best_available_model,
+)
+from ai_ops_copilot.agent.runtime.llm_provider import (
+    _extract_json_payload,
+    build_ollama_turn_json_schema,
+)
 from ai_ops_copilot.agent.tools import AgentExecutionContext, ToolRegistry
 from ai_ops_copilot.data.generator import generate_synthetic_orders_df
 from ai_ops_copilot.domain.agent import (
@@ -609,3 +623,287 @@ def test_full_cycle_total_minutes_and_speed_polarity() -> None:
     assert build_query_funnel("Qual categoria possui o maior tempo médio de preparo real?").requested_metrics == ["avg_prep_minutes"]
     assert build_query_funnel("Qual região tem o maior tempo médio de entrega real?").requested_metrics == ["avg_delivery_minutes"]
     assert build_query_funnel("Qual o tempo médio real de entrega em comparação ao tempo estimado?").requested_metrics == ["avg_delivery_minutes"]
+
+
+def test_byok_adapters_and_provider_factory() -> None:
+    assert set(ALLOWED_LLM_PROVIDERS) == {"ollama", "gemini", "claude", "openai", "groq"}
+
+    # 1. OpenAI-compatible (Gemini / OpenAI / Groq) com httpx.MockTransport
+    captured_auth: list[str] = []
+
+    def _openai_handler(request: httpx.Request) -> httpx.Response:
+        captured_auth.append(request.headers.get("Authorization", ""))
+        turn_json = json.dumps(
+            {
+                "action": "call_tool",
+                "tool_call": {"tool_name": "get_overview", "arguments": {}},
+            }
+        )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": turn_json}}]},
+        )
+
+    gemini_adapter = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-secret-test-key",
+        transport=httpx.MockTransport(_openai_handler),
+    )
+    assert gemini_adapter.health_check() is True
+    turn = gemini_adapter.generate_turn([{"role": "user", "content": "Qual a taxa?"}])
+    assert turn.action == "call_tool"
+    assert turn.tool_call is not None and turn.tool_call.tool_name == "get_overview"
+    assert captured_auth == ["Bearer AIza-secret-test-key"]
+
+    # 2. Anthropic Claude com bloco de sistema separado e JSON dentro de fence Markdown
+    captured_claude_payload: list[dict[str, object]] = []
+
+    def _claude_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-api-key") == "sk-ant-secret-key"
+        captured_claude_payload.append(json.loads(request.content.decode("utf-8")))
+        turn_md = (
+            "```json\n"
+            + json.dumps(
+                {
+                    "action": "final_answer",
+                    "answer": "Resumo concluído.",
+                    "evidence": [
+                        {
+                            "type": "fact",
+                            "statement": "Taxa de atraso apurada.",
+                            "result_reference": "call_1",
+                        }
+                    ],
+                    "limitations": [],
+                }
+            )
+            + "\n```"
+        )
+        return httpx.Response(200, json={"content": [{"type": "text", "text": turn_md}]})
+
+    claude_adapter = AnthropicAdapter(
+        api_key="sk-ant-secret-key",
+        transport=httpx.MockTransport(_claude_handler),
+    )
+    claude_turn = claude_adapter.generate_turn(
+        [
+            {"role": "system", "content": "Regras do sistema"},
+            {"role": "user", "content": "Responda"},
+        ]
+    )
+    assert claude_turn.action == "final_answer"
+    assert claude_turn.answer == "Resumo concluído."
+    assert "Regras do sistema" in str(captured_claude_payload[0]["system"])
+
+    # 3. Erro HTTP sanitiza a API Key nos detalhes da exceção
+    def _failing_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": "invalid sk-ant-topsecret-999"})
+
+    failing_claude = AnthropicAdapter(
+        api_key="sk-ant-topsecret-999",
+        transport=httpx.MockTransport(_failing_handler),
+    )
+    with pytest.raises(LLMUnavailableError) as exc_err:
+        failing_claude.generate_turn([{"role": "user", "content": "Oi"}])
+    assert "sk-ant-topsecret-999" not in str(exc_err.value.details)
+
+    # 4. Factory valida allowlist, chave obrigatória e bloqueio de Ollama no modo cloud
+    with pytest.raises(LLMUnavailableError):
+        create_llm_provider("provedor_desconhecido")
+    with pytest.raises(LLMUnavailableError):
+        create_llm_provider("claude", api_key="")
+    with pytest.raises(LLMUnavailableError):
+        create_llm_provider("ollama", allow_local_ollama=False)
+
+    created_groq = create_llm_provider("groq", api_key="gsk_test_123")
+    assert isinstance(created_groq, OpenAICompatibleAdapter)
+    assert created_groq.provider_name == "groq"
+
+
+def test_byok_credential_verification_and_opaque_session_vault() -> None:
+    # 1. Verificação leve de credenciais OpenAI-compatible (200 ok, 401 sanitizado)
+    ok_openai = OpenAICompatibleAdapter(
+        provider_name="openai",
+        api_key="sk-valid-openai-1234",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"data": []})),
+    )
+    ok_openai.verify_credentials()
+
+    bad_openai = OpenAICompatibleAdapter(
+        provider_name="openai",
+        api_key="sk-bad-openai-secret",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(401, json={"error": "bad key sk-bad-openai-secret"})
+        ),
+    )
+    with pytest.raises(LLMUnavailableError) as err_openai:
+        bad_openai.verify_credentials()
+    assert "sk-bad-openai-secret" not in err_openai.value.message
+    assert "sk-bad-openai-secret" not in str(err_openai.value.details)
+
+    # 2. Verificação leve Anthropic Claude
+    ok_claude = AnthropicAdapter(
+        api_key="sk-ant-valid-9988",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"data": []})
+            if req.headers.get("x-api-key") == "sk-ant-valid-9988"
+            else httpx.Response(403, json={"error": "forbidden"})
+        ),
+    )
+    ok_claude.verify_credentials()
+
+    bad_claude = AnthropicAdapter(
+        api_key="sk-ant-forbidden-key",
+        transport=httpx.MockTransport(lambda req: httpx.Response(403, json={"error": "forbidden"})),
+    )
+    with pytest.raises(LLMUnavailableError):
+        bad_claude.verify_credentials()
+
+    # 3. Cofre efêmero em RAM: criptografia Fernet, token opaco, TTL deslizante, FIFO e revogação
+    now_holder = [1000.0]
+    vault = LLMSessionVault(ttl_seconds=10.0, max_sessions=2, clock=lambda: now_holder[0])
+
+    with pytest.raises(LLMUnavailableError):
+        vault.create_session("ollama", "qwen2.5:3b", "anything")
+    with pytest.raises(LLMUnavailableError):
+        vault.create_session("openai", "gpt-4o-mini", "   ")
+
+    s1 = vault.create_session("openai", "gpt-4o-mini", "sk-secret-value-9876")
+    tok1 = s1["session_token"]
+    assert "sk-secret-value-9876" not in tok1
+    assert s1["key_hint"] == "...9876"
+    assert b"sk-secret-value-9876" not in vault._sessions[tok1].encrypted_api_key
+
+    status1 = vault.get_session_status(tok1)
+    assert status1 is not None
+    assert status1["active"] is True
+    assert status1["key_hint"] == "...9876"
+    assert vault.resolve_credentials(tok1, refresh_ttl=False) == (
+        "openai",
+        "gpt-4o-mini",
+        "sk-secret-value-9876",
+    )
+
+    # TTL deslizante: avança 6s, usa com refresh, avança mais 6s (total 12s > 10s iniciais) -> ainda ativa
+    now_holder[0] = 1006.0
+    assert vault.resolve_credentials(tok1, refresh_ttl=True) is not None
+    now_holder[0] = 1012.0
+    assert vault.get_session_status(tok1) is not None
+
+    # Avança além do TTL sem renovar -> expira e é removida automaticamente
+    now_holder[0] = 1020.0
+    assert vault.resolve_credentials(tok1) is None
+    assert vault.get_session_status(tok1) is None
+    assert vault.active_count() == 0
+
+    # Evicção FIFO com max_sessions=2 e revogação manual
+    t_a = vault.create_session("gemini", "gemini-2.5-flash", "AIza-first-0001")["session_token"]
+    t_b = vault.create_session("claude", "claude-3-5-haiku-latest", "sk-ant-second-0002")["session_token"]
+    t_c = vault.create_session("groq", "llama-3.3-70b-versatile", "gsk_third_0003")["session_token"]
+    assert vault.get_session_status(t_a) is None
+    assert vault.get_session_status(t_b) is not None
+    assert vault.get_session_status(t_c) is not None
+
+    assert vault.revoke_session(t_b) is True
+    assert vault.revoke_session(t_b) is False
+    assert vault.resolve_credentials(t_b) is None
+
+
+def test_byok_adapters_extract_wrapped_json_merge_roles_and_surface_http_body() -> None:
+    prose_wrapped = 'Claro, segue o JSON:\n{"action": "final_answer", "answer": "Ok", "evidence": [], "limitations": []}\nObrigado.'
+    assert _extract_json_payload(prose_wrapped).startswith('{"action"')
+
+    # Verifica fusão de mensagens consecutivas do mesmo papel e captura sanitizada de erro upstream
+    captured_roles: list[list[str]] = []
+
+    def _openai_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_roles.append([m["role"] for m in body["messages"]])
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": prose_wrapped}}]},
+        )
+
+    adapter = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-merge-secret",
+        transport=httpx.MockTransport(_openai_handler),
+    )
+    turn = adapter.generate_turn(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "Pergunta 1"},
+            {"role": "user", "content": "Detalhe extra"},
+        ]
+    )
+    assert turn.answer == "Ok"
+    assert captured_roles == [["system", "user"]]
+
+    # Erro upstream 429 inclui motivo sem vazar a chave
+    err_adapter = OpenAICompatibleAdapter(
+        provider_name="openai",
+        api_key="sk-secret-quota-123",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                429,
+                json={"error": {"message": "Quota exceeded for key sk-secret-quota-123"}},
+            )
+        ),
+    )
+    with pytest.raises(LLMUnavailableError) as exc_quota:
+        err_adapter.generate_turn([{"role": "user", "content": "Oi"}])
+    reason = str(exc_quota.value.details.get("reason", ""))
+    assert "Quota exceeded" in reason
+    assert "sk-secret-quota-123" not in reason
+
+
+def test_byok_gemini_list_error_parsing_and_model_discovery() -> None:
+    # 1. Erro em formato de lista do endpoint Gemini extrai error.message limpo (sem URL Mozilla nem chave)
+    err_gemini = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-secret-gemini",
+        model_name="gemini-2.5-flash",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                404,
+                json=[
+                    {
+                        "error": {
+                            "code": 404,
+                            "message": "models/gemini-2.5-flash is not found for AIza-secret-gemini",
+                            "status": "NOT_FOUND",
+                        }
+                    }
+                ],
+            )
+        ),
+    )
+    with pytest.raises(LLMUnavailableError) as exc_404:
+        err_gemini.generate_turn([{"role": "user", "content": "Oi"}])
+    reason = str(exc_404.value.details.get("reason", ""))
+    assert "models/gemini-2.5-flash is not found" in reason
+    assert "developer.mozilla.org" not in reason
+    assert "AIza-secret-gemini" not in reason
+
+    # 2. verify_credentials extrai modelos de chat válidos (remove 'models/' e filtra embedding/imagen)
+    ok_gemini = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-list-key",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "models/embedding-001"},
+                        {"id": "models/gemini-3.5-flash-lite"},
+                        {"id": "models/gemini-flash-latest"},
+                        {"id": "models/imagen-3.0-generate-002"},
+                    ]
+                },
+            )
+        ),
+    )
+    discovered = ok_gemini.verify_credentials()
+    assert discovered == ["gemini-3.5-flash-lite", "gemini-flash-latest"]
+    assert pick_best_available_model("gemini", "gemini-2.5-flash", discovered) == "gemini-flash-latest"
+    assert pick_best_available_model("gemini", "gemini-3.5-flash-lite", discovered) == "gemini-3.5-flash-lite"
