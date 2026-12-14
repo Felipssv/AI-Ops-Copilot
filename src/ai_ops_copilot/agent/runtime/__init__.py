@@ -9,6 +9,7 @@ from ai_ops_copilot.agent.runtime.llm_provider import (
     OllamaAdapter,
     OpenAICompatibleAdapter,
     create_llm_provider,
+    pick_best_available_model,
 )
 from ai_ops_copilot.agent.runtime.session_vault import LLMSessionVault
 
@@ -22,4 +23,5 @@ __all__ = [
     "OllamaAdapter",
     "OpenAICompatibleAdapter",
     "create_llm_provider",
+    "pick_best_available_model",
 ]

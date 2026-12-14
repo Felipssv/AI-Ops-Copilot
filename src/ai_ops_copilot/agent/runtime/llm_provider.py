@@ -14,7 +14,7 @@ ALLOWED_LLM_PROVIDERS: tuple[str, ...] = ("ollama", "gemini", "claude", "openai"
 
 DEFAULT_PROVIDER_MODELS: dict[str, str] = {
     "ollama": "qwen2.5:3b",
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-flash-latest",
     "claude": "claude-3-5-haiku-latest",
     "openai": "gpt-4o-mini",
     "groq": "llama-3.3-70b-versatile",
@@ -35,6 +35,104 @@ _OPENAI_COMPAT_MODELS_ENDPOINTS: dict[str, str] = {
 _ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages"
 _ANTHROPIC_MODELS_ENDPOINT = "https://api.anthropic.com/v1/models"
 
+_NON_CHAT_MODEL_TOKENS = (
+    "embedding",
+    "embed",
+    "imagen",
+    "veo",
+    "whisper",
+    "tts",
+    "audio",
+    "dall-e",
+    "moderation",
+    "aqa",
+    "babbage",
+    "davinci",
+    "sora",
+    "realtime",
+    "transcribe",
+    "guard",
+)
+
+_PROVIDER_MODEL_PREFERENCES: dict[str, tuple[str, ...]] = {
+    "gemini": ("flash-latest", "flash-lite", "flash", "gemini"),
+    "openai": ("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "gpt-"),
+    "claude": ("haiku", "sonnet", "claude-"),
+    "groq": ("llama-3.3-70b", "llama-3.1-8b", "llama"),
+}
+
+
+def _extract_upstream_error_message(resp: httpx.Response) -> str:
+    """Extrai a mensagem de erro real de payloads JSON (dict ou lista Gemini) sem ruído do httpx."""
+    try:
+        parsed: Any = resp.json()
+        if isinstance(parsed, list) and parsed:
+            parsed = parsed[0]
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"]).strip()[:280]
+            if isinstance(err, str) and err.strip():
+                return err.strip()[:280]
+            if parsed.get("message"):
+                return str(parsed["message"]).strip()[:280]
+    except ValueError:
+        pass
+    return " ".join(resp.text.split())[:280]
+
+
+def _extract_available_models(resp: httpx.Response) -> list[str]:
+    """Extrai IDs de modelos de chat retornados por GET .../models (máx. 40)."""
+    try:
+        payload = resp.json()
+    except ValueError:
+        return []
+    raw_items = payload.get("data", []) if isinstance(payload, dict) else []
+    if not isinstance(raw_items, list):
+        return []
+
+    raw_models: list[str] = []
+    chat_models: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str):
+            continue
+        model_id = raw_id.strip()
+        if model_id.startswith("models/"):
+            model_id = model_id[len("models/"):]
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        raw_models.append(model_id)
+        lowered = model_id.lower()
+        if not any(tok in lowered for tok in _NON_CHAT_MODEL_TOKENS):
+            chat_models.append(model_id)
+
+    selected = chat_models or raw_models
+    return selected[:40]
+
+
+def pick_best_available_model(
+    provider_name: str,
+    requested_model: str,
+    available_models: list[str],
+) -> str:
+    """Mantém o modelo solicitado se disponível; caso contrário escolhe o melhor modelo compatível."""
+    clean_requested = (requested_model or "").strip()
+    if not available_models:
+        return clean_requested
+    if clean_requested in available_models:
+        return clean_requested
+    prefs = _PROVIDER_MODEL_PREFERENCES.get(provider_name.strip().lower(), ())
+    for pref in prefs:
+        for candidate in available_models:
+            if pref in candidate.lower():
+                return candidate
+    return available_models[0]
+
 
 def _verify_http_credentials(
     provider_name: str,
@@ -43,8 +141,8 @@ def _verify_http_credentials(
     api_key: str,
     timeout_seconds: float,
     transport: httpx.BaseTransport | None,
-) -> None:
-    """Valida a API Key via endpoint leve de listagem de modelos sem consumir tokens."""
+) -> list[str]:
+    """Valida a API Key via endpoint leve de listagem de modelos e retorna os IDs disponíveis."""
     try:
         with httpx.Client(timeout=min(timeout_seconds, 10.0), transport=transport) as client:
             resp = client.get(url, headers=headers)
@@ -68,9 +166,13 @@ def _verify_http_credentials(
             details={
                 "provider": provider_name,
                 "status_code": resp.status_code,
-                "reason": _sanitize_error_reason(RuntimeError(resp.text[:200]), api_key),
+                "reason": _sanitize_error_reason(
+                    RuntimeError(_extract_upstream_error_message(resp)),
+                    api_key,
+                ),
             },
         )
+    return _extract_available_models(resp)
 
 
 def _extract_json_payload(raw_text: str) -> str:
@@ -111,7 +213,10 @@ def _sanitize_error_reason(exc: Exception, secret: str) -> str:
 
 
 def _http_error_reason(exc: httpx.HTTPError, secret: str) -> str:
-    raw = f"{exc} | {exc.response.text[:300]}" if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        raw = _extract_upstream_error_message(exc.response) or str(exc)
+    else:
+        raw = str(exc)
     return _sanitize_error_reason(RuntimeError(raw), secret)
 
 
@@ -428,8 +533,8 @@ class OpenAICompatibleAdapter:
     def health_check(self) -> bool:
         return bool(self._api_key)
 
-    def verify_credentials(self) -> None:
-        _verify_http_credentials(
+    def verify_credentials(self) -> list[str]:
+        return _verify_http_credentials(
             provider_name=self.provider_name,
             url=_OPENAI_COMPAT_MODELS_ENDPOINTS[self.provider_name],
             headers={"Authorization": f"Bearer {self._api_key}"},
@@ -505,8 +610,8 @@ class AnthropicAdapter:
     def health_check(self) -> bool:
         return bool(self._api_key)
 
-    def verify_credentials(self) -> None:
-        _verify_http_credentials(
+    def verify_credentials(self) -> list[str]:
+        return _verify_http_credentials(
             provider_name=self.provider_name,
             url=_ANTHROPIC_MODELS_ENDPOINT,
             headers={

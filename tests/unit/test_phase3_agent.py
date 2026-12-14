@@ -20,6 +20,7 @@ from ai_ops_copilot.agent.runtime import (
     MockLLMProvider,
     OpenAICompatibleAdapter,
     create_llm_provider,
+    pick_best_available_model,
 )
 from ai_ops_copilot.agent.runtime.llm_provider import (
     _extract_json_payload,
@@ -854,3 +855,55 @@ def test_byok_adapters_extract_wrapped_json_merge_roles_and_surface_http_body() 
     reason = str(exc_quota.value.details.get("reason", ""))
     assert "Quota exceeded" in reason
     assert "sk-secret-quota-123" not in reason
+
+
+def test_byok_gemini_list_error_parsing_and_model_discovery() -> None:
+    # 1. Erro em formato de lista do endpoint Gemini extrai error.message limpo (sem URL Mozilla nem chave)
+    err_gemini = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-secret-gemini",
+        model_name="gemini-2.5-flash",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                404,
+                json=[
+                    {
+                        "error": {
+                            "code": 404,
+                            "message": "models/gemini-2.5-flash is not found for AIza-secret-gemini",
+                            "status": "NOT_FOUND",
+                        }
+                    }
+                ],
+            )
+        ),
+    )
+    with pytest.raises(LLMUnavailableError) as exc_404:
+        err_gemini.generate_turn([{"role": "user", "content": "Oi"}])
+    reason = str(exc_404.value.details.get("reason", ""))
+    assert "models/gemini-2.5-flash is not found" in reason
+    assert "developer.mozilla.org" not in reason
+    assert "AIza-secret-gemini" not in reason
+
+    # 2. verify_credentials extrai modelos de chat válidos (remove 'models/' e filtra embedding/imagen)
+    ok_gemini = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-list-key",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "models/embedding-001"},
+                        {"id": "models/gemini-3.5-flash-lite"},
+                        {"id": "models/gemini-flash-latest"},
+                        {"id": "models/imagen-3.0-generate-002"},
+                    ]
+                },
+            )
+        ),
+    )
+    discovered = ok_gemini.verify_credentials()
+    assert discovered == ["gemini-3.5-flash-lite", "gemini-flash-latest"]
+    assert pick_best_available_model("gemini", "gemini-2.5-flash", discovered) == "gemini-flash-latest"
+    assert pick_best_available_model("gemini", "gemini-3.5-flash-lite", discovered) == "gemini-3.5-flash-lite"
