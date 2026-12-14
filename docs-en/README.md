@@ -6,7 +6,7 @@ A modular application for **operational delivery analytics, leak-free supervised
 
 > **Current Branch (`upload-on-render`):** Cloud/Render-ready mode (optional FIFO in-memory persistence with no database required, hardened CSV upload up to **10 MB / 10,000 rows** with safe truncation and explicit warnings, multi-provider **BYOK** with **opaque session tokens + Fernet RAM encryption + sliding TTL**, zero `localStorage`).  
 > **Consolidated Baseline (`main`):** Phases 0–5 Completed (12-Column Schema + 43.8k Kaggle ETL Adapter, 6-Algorithm + Baseline ML Comparison, Local Ollama Agent with Structured JSON & Factual Fidelity Guard, Async Benchmark Jobs, PostgreSQL, FastAPI, and Streamlit).  
-> **Automated Test Suite:** **33 passing tests** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Local Agent Benchmark (`qwen2.5:3b` on CPU):** **100.0% (30/30)**
+> **Automated Test Suite:** **34 passing tests** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Local Benchmark (`qwen2.5:3b` CPU):** **100.0% (30/30)** | **Live Cloud Gemini BYOK (Quick Suite):** **100.0% (5/5)** (`6.14 s` avg)
 
 ---
 
@@ -34,7 +34,7 @@ Key capabilities on this branch (`upload-on-render`):
 ## Engineering Documentation (`docs-en/`)
 
 - [**`upload-on-render` Branch Report & Open Issues (`docs-en/render_branch_report.md`)**](render_branch_report.md)  
-  13-commit history, BYOK opaque session vault architecture, upload/API/ML hardening, resolved bugs, and **open issues** (including the Gemini `gemini-2.5-flash` HTTP 404 deprecation and pending `Dockerfile` tasks).
+  Branch architecture, BYOK opaque session vault + live `/models` discovery, upload/API/ML hardening, live Gemini **100.0% (5/5)** validation, and remaining `Dockerfile` steps.
 - [**Requirements Specification & Acceptance Criteria (`docs-en/requirements.md`)**](requirements.md)  
   Consolidated scope, Business Rules (`RN-01`–`RN-10`), Functional/Non-Functional Requirements, and Branch DoD.
 - [**Software Architecture & Technical Contracts (`docs-en/architecture.md`)**](architecture.md)  
@@ -96,4 +96,4 @@ $env:LLM_SESSION_TTL_SECONDS = "1200" # default 20 min; e.g. "20" to test fast e
 ```powershell
 .\venv\Scripts\pytest.exe -v
 ```
-*(**33 passing tests** using `MockLLMProvider`, `httpx.MockTransport`, and in-memory stores — no live Ollama, PostgreSQL, or real API keys required.)*
+*(**34 passing tests** using `MockLLMProvider`, `httpx.MockTransport`, and in-memory stores — no live Ollama, PostgreSQL, or real API keys required.)*

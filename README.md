@@ -6,7 +6,7 @@ Aplicação modular de **análise operacional, previsão de risco de atraso com 
 
 > **Branch Atual (`upload-on-render`):** Modo Cloud/Render pronto (persistência opcional em memória com FIFO, upload CSV blindado até **10 MB / 10.000 linhas** com corte seguro e aviso explícito, **BYOK** multi-provedor com **token opaco + criptografia Fernet em RAM + TTL deslizante** e sem `localStorage`).  
 > **Base Consolidada (`main`):** Fases 0 a 5 Concluídas (Dados 12 colunas + Adaptador Kaggle 43,8k pedidos, ML Comparativo com 6 Algoritmos + Baseline, Agente com Structured JSON + Trava de Fidelidade, Benchmark Assíncrono, PostgreSQL, FastAPI e Streamlit).  
-> **Suíte de Testes:** **33 testes automatizados passando** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Benchmark Local (Ollama `qwen2.5:3b` em CPU):** **100,0% (30/30)**
+> **Suíte de Testes:** **34 testes automatizados passando** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Benchmark Local (`qwen2.5:3b` CPU):** **100,0% (30/30)** | **Cloud Gemini BYOK (Teste Rápido ao Vivo):** **100,0% (5/5)** (`6,14 s` média)
 
 ---
 
@@ -35,7 +35,7 @@ Principais capacidades desta branch (`upload-on-render`):
 ## Documentação de Engenharia e Relatórios
 
 - [**Relatório da Branch `upload-on-render` e Problemas Identificados (`docs/render_branch_report.md`)**](docs/render_branch_report.md)  
-  Histórico dos 13 commits da branch, arquitetura BYOK com token opaco, blindagem de upload/API/ML, bugs corrigidos e **problemas em aberto** (incluindo o HTTP 404 do Gemini com `gemini-2.5-flash` e ajustes pendentes antes do `Dockerfile`).
+  Histórico consolidado da branch, arquitetura BYOK com token opaco + auto-descoberta de modelos via `/v1/models`, blindagem de upload/API/ML, validação ao vivo com Gemini (**100,0% no teste rápido**) e próximos passos antes do `Dockerfile`.
 - [**Especificação de Requisitos e Rastreabilidade (`docs/requirements.md`)**](docs/requirements.md)  
   Escopo do MVP, Regras de Negócio (`RN-01` a `RN-10`), Requisitos Funcionais (`RF-01` a `RF-20`), Requisitos Não Funcionais (`RNF-01` a `RNF-10`), Critérios de Aceite e Backlog.
 - [**Arquitetura de Software e Contratos Técnicos (`docs/architecture.md`)**](docs/architecture.md)  
@@ -165,12 +165,12 @@ Acesse `http://localhost:8501` e confira o guia completo de testes operacionais 
 ```powershell
 .\venv\Scripts\pytest.exe -v
 ```
-*(**33 testes** rodando sem necessidade de Ollama, PostgreSQL ou chaves externas reais.)*
+*(**34 testes** rodando sem necessidade de Ollama, PostgreSQL ou chaves externas reais.)*
 
 ---
 
 ## Roadmap de Desenvolvimento
 
 - [x] **Fase 0 a 5 (`main`):** Requisitos, Dados (12 colunas + Kaggle), ML (6 algoritmos + baseline), Agente Local (Structured JSON + trava factual -> **100% no benchmark**), PostgreSQL, FastAPI e Streamlit.
-- [x] **Fase 6.1 (`upload-on-render`):** Modo Cloud sem banco (`InMemoryStore` FIFO), onboarding vazio, multi-provedor BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`), cofre efêmero com token opaco Fernet + TTL deslizante, blindagem completa de upload CSV (12 colunas, 10 MB + corte seguro) e proteção contra SSRF/DoS/path traversal.
-- [ ] **Fase 6.2 (`upload-on-render` — Próximos Passos):** Correção do erro `404` no Gemini (`gemini-2.5-flash` descontinuado -> `gemini-flash-latest` + descoberta automática via `/models`), extração limpa de JSON em erros upstream, testes operacionais nos 4 provedores BYOK e criação do `Dockerfile` para deploy no Render.
+- [x] **Fase 6.1 (`upload-on-render`):** Modo Cloud sem banco (`InMemoryStore` FIFO), onboarding vazio, multi-provedor BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`), cofre efêmero com token opaco Fernet + TTL deslizante, descoberta automática de modelos via `/v1/models` (`gemini-flash-latest` validado ao vivo com **100% / 5-5**), extração limpa de erros JSON, blindagem completa de upload CSV (12 colunas, 10 MB + corte seguro), travas de abas/modelo ausente e hardening de container (`SIGTERM` / `--server.maxUploadSize`).
+- [ ] **Fase 6.2 (`upload-on-render` — Próximos Passos):** Testes operacionais ao vivo com chaves reais em `Claude`/`OpenAI`/`Groq`, criação de `Dockerfile` / `.dockerignore` e medição de pico de RAM nos 512 MB do Render Free.

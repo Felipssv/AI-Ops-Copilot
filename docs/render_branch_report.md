@@ -1,9 +1,9 @@
 # Relatório da Branch `upload-on-render` — Preparação Cloud, Segurança BYOK e Problemas Identificados
 
 > **Branch:** `upload-on-render` (baseada em `main` @ `75355ab`)  
-> **Último commit de código/teste:** `3bfc352` (13 commits dedicados sobre a `main`)  
-> **Suíte de Testes:** **33 passed** (`pytest -v`) e `py_compile` limpo  
-> **Escopo adiado propositalmente:** `Dockerfile` e deploy efetivo no Render (aguardando validação operacional dos provedores BYOK e ambiente com Docker/WSL habilitado).
+> **Suíte de Testes:** **34 passed** (`pytest -v`) e `py_compile` limpo  
+> **Validação ao Vivo (Modo Cloud Sem Banco + Gemini BYOK):** **100,0% (5/5)** no Teste Rápido | Latência Média: **6,14 s** | P95: **12,55 s**  
+> **Escopo adiado propositalmente:** `Dockerfile` e deploy efetivo no Render (aguardando ambiente com Docker/WSL habilitado).
 
 ---
 
@@ -78,36 +78,19 @@ Adaptar o **AI Ops Copilot** — originalmente concebido para execução 100% lo
 | 5 | Falhas silenciosas de formato/alternância em APIs externas | Provedores em nuvem podem envolver JSON em prosa ou rejeitar papéis `user`/`user` consecutivos | Adicionado recorte do JSON (`{...}`) e `_merge_consecutive_messages` (`04d5cf3`) |
 | 6 | Arquivos válidos > 5 MB / 10k linhas eram barrados | Limite rígido rejeitava datasets maiores úteis para demonstração | Teto ajustado para **10 MB** com corte automático seguro na fronteira de linha e aviso explícito (`b2e9003`, `03980e2`) |
 | 7 | Riscos encontrados na varredura de segurança | `joblib.load` sem confinamento, `n_jobs=-1`, `httpx.Client` sem `close`, caches/jobs sem limite e `/docs` aberto | Corrigidos em `82e3bc8`, `b3d1026`, `3abd337`, `7ab0d4f` |
+| 8 | Erro Pylance em `api/main.py` (`reportInvalidTypeForm`) | Anotações `OrderedDict[...]` diretamente em atributos `app.state.*` | Movidas para variáveis locais tipadas (`943123e`) |
+| 9 | HTTP 404 no Gemini + erro upstream truncado + falta de seletor de modelo | `gemini-2.5-flash` descontinuado em 01/12/2026; URL Mozilla no texto do `httpx` cortava `error.message` | Padrão alterado para `gemini-flash-latest`, parser direto de `error.message` (dict/lista), auto-descoberta via `/v1/models` e dropdown de modelos na sidebar — validado ao vivo com **100% (5/5)** no Teste Rápido |
+| 10 | Abas e benchmark disparavam erros sem dataset validado ou modelo treinado | `Analytics` rodava `/overview` no dataset recém-enviado e `Benchmark` falhava `Q15` sem modelo ativo | Adicionadas travas `is_selected_validated` nas 4 abas + flag `has_active_model` em `/health` com aviso nas abas `ML` e `Benchmark` |
+| 11 | Race condition, vazamento em `_experiments`, concorrência e shutdown Render | `get_store()` sem `Lock`, `_experiments` sem limpeza na evicção FIFO, `/benchmarks/agent` síncrono sem semáforo, falta de rate limit em `/llm/session`, `python-dotenv` ausente das deps, `SIGTERM` e `--server.maxUploadSize` ausentes em `run_app.py` | Todos corrigidos e cobertos nos 34 testes (`pytest -v`) |
 
 ---
 
-### 4.B. Problemas EM ABERTO (para investigação e próxima etapa)
+### 4.B. Problemas e Etapas EM ABERTO (para finalização do deploy no Render)
 
-1. **HTTP 404 no Google Gemini com o modelo padrão `gemini-2.5-flash` (Prioridade Alta)**
-   - **Sintoma observado em teste manual:**
-     ```text
-     [LLM_UNAVAILABLE] Falha ao consultar o provedor 'gemini'. Verifique sua API Key e cota.
-     (HTTP 404 — Client error '404 Not Found' for url 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' ...)
-     ```
-   - **Causa provável identificada na documentação oficial do Gemini:** `gemini-2.5-flash` foi marcado como descontinuado e com acesso restrito a partir de **1º de dezembro de 2026**. Contas/chaves sem acesso legado recebem `404` ao chamar esse modelo.
-   - **Solução planejada (ainda não aplicada):**
-     - Alterar o modelo padrão do Gemini em `DEFAULT_PROVIDER_MODELS` (`llm_provider.py`) e `_PROVIDER_OPTIONS` (`dashboard.py`) de `"gemini-2.5-flash"` para `"gemini-flash-latest"` (ou outro alias atual suportado pela conta).
-     - Aproveitar a chamada já existente de `GET .../models` em `verify_credentials()` para retornar a lista real de `available_models` compatíveis com a chave do usuário, popular um seletor de modelo na sidebar e selecionar automaticamente um modelo compatível caso o padrão não esteja liberado para aquela chave.
-
-2. **Mensagem de erro upstream truncada no meio (`| [{ "error": {`) (Prioridade Alta)**
-   - **Sintoma observado em teste manual:** ao formatar o erro HTTP no adaptador, `_http_error_reason` concatena o texto padrão do `httpx` (`Client error '404 Not Found' for url '...' For more information check: https://developer.mozilla.org/... | `) antes do JSON da API, e o recorte de 220 caracteres no Streamlit corta exatamente antes da propriedade `"message"` do provedor externo.
-   - **Solução planejada:** extrair diretamente `error.message` do corpo JSON da resposta (tanto no formato dict `{"error": {"message": ...}}` quanto no formato lista `[{"error": {"message": ...}}]` retornado pelo endpoint Gemini OpenAI-compatível), descartando o boilerplate da URL do Mozilla no erro exibido ao usuário.
-
-3. **Falta de validação operacional ao vivo nos 4 provedores BYOK (Prioridade Média)**
-   - Até o momento os adaptadores `Gemini`, `Claude`, `OpenAI` e `Groq` foram validados em testes automatizados via `httpx.MockTransport`. Ainda é necessário validar ponta a ponta com chaves reais:
-     - Se `response_format: {"type": "json_object"}` e a lista de `available_models` funcionam sem atrito em todos os modelos atuais dos 4 provedores.
-     - Se o **Benchmark Rápido (5 perguntas)** e o **Completo (30 perguntas)** atingem o mesmo nível de aprovação/latência com modelos BYOK em nuvem.
-
-4. **Alinhamento do limite de upload no servidor Streamlit + criação do `Dockerfile` (Prioridade Média)**
-   - O `Dockerfile` ficou propositalmente para o final (ambiente atual sem permissão de atualização de WSL para Docker).
-   - Ao criar o `Dockerfile` e o comando de inicialização no Render, será importante alinhar `--server.maxUploadSize` do Streamlit (ex.: `15` MB) para evitar desperdício de upload no browser, além de garantir que FastAPI e Streamlit subam sob o mesmo container com `DEPLOY_MODE=cloud` e `STORAGE_BACKEND=memory` (quando não houver Postgres configurado).
-
-5. **Limitações estruturais conhecidas em hospedagem gratuita (Render Free — 512 MB RAM)**
-   - **Estado compartilhado em processo único:** usando `InMemoryStore` sem autenticação multi-tenant, datasets e modelos em memória existem por instância do backend — adequado apenas para demonstração pública (mitigado pelo aviso de não enviar dados confidenciais, enquanto as API Keys BYOK permanecem isoladas por token opaco).
-   - **Volatilidade em restart / sleep:** em plano gratuito do Render, se o container hibernar ou reiniciar, os datasets em memória, modelos treinados e sessões no `LLMSessionVault` são zerados (comportamento esperado e seguro para chaves).
-   - **Memória durante treino de 6 modelos:** embora mitigado com corte em 10.000 linhas e `n_jobs=1`, vale monitorar o pico de RAM do container (especialmente `XGBoost` + `CatBoost` + `Streamlit` + `FastAPI` juntos dentro de 512 MB) assim que o Docker estiver disponível.
+1. **Validação operacional ao vivo em `Claude`, `OpenAI` e `Groq` (Prioridade Média)**
+   - O fluxo completo com corte em 10.000 linhas + Copiloto + ML + Teste Rápido (100% / 5-5) já foi validado ao vivo com **Google Gemini**. Falta apenas repetir um teste rápido ao vivo caso queira validar os endpoints de `Claude`, `OpenAI` e `Groq` fora do `MockTransport`.
+2. **Criação do `Dockerfile` / `.dockerignore` + perfilamento de RAM nos 512 MB do Render Free (Prioridade Alta para o deploy)**
+   - Criar `Dockerfile` (Python 3.11-slim expondo `$PORT` e executando `python scripts/run_app.py`) e `.dockerignore` quando estiver em máquina com Docker/WSL.
+   - Medir o pico de RAM dentro de um container de 512 MB durante o treino de 6 modelos em 10.000 linhas (`FastAPI + Streamlit + XGBoost + CatBoost`).
+3. **Limitações estruturais conhecidas em hospedagem gratuita (Render Free)**
+   - Estado compartilhado em processo único (`InMemoryStore`) e reset de datasets/modelos/sessões ao hibernar ou reiniciar o container (adequado para demo pública; chaves BYOK permanecem cifradas em RAM e isoladas por token opaco).

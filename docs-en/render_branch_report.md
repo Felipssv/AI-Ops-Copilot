@@ -1,9 +1,9 @@
 # `upload-on-render` Branch Report — Cloud Readiness, BYOK Security & Identified Issues
 
 > **Branch:** `upload-on-render` (branched from `main` @ `75355ab`)  
-> **Latest code/test commit:** `3bfc352` (13 dedicated commits on top of `main`)  
-> **Test Suite:** **33 passed** (`pytest -v`) and clean `py_compile`  
-> **Intentionally deferred:** `Dockerfile` and actual Render deployment (pending live BYOK provider verification and a Docker/WSL-enabled host).
+> **Test Suite:** **34 passed** (`pytest -v`) and clean `py_compile`  
+> **Live Cloud Validation (DB-Free + Gemini BYOK Quick Suite):** **100.0% (5/5)** | Avg Latency: **6.14 s** | P95: **12.55 s**  
+> **Intentionally deferred:** `Dockerfile` and Render deployment (pending a Docker/WSL-enabled host).
 
 ---
 
@@ -70,19 +70,16 @@ Prepare **AI Ops Copilot** — originally built for 100% local execution with Po
 | 5 | External API JSON/role rejections | Prose around JSON or consecutive `user` roles | Added `{...}` JSON extraction and `_merge_consecutive_messages` (`04d5cf3`) |
 | 6 | Valid CSVs > 5 MB / 10k rows rejected outright | Hard rejection hurt real-world demo UX | Raised cloud limit to **10 MB** with newline-safe truncation + explicit warning (`b2e9003`, `03980e2`) |
 | 7 | Security sweep risks | Unconfined `joblib.load`, `n_jobs=-1`, leaked `httpx.Client`, unbounded caches/jobs, open `/docs`, UI SSRF | Fixed in `82e3bc8`, `b3d1026`, `3abd337`, `7ab0d4f` |
+| 8 | Pylance `reportInvalidTypeForm` in `api/main.py` | Inline `OrderedDict[...]` type annotations on `app.state.*` attributes | Moved to typed local variables (`943123e`) |
+| 9 | Gemini HTTP 404, truncated upstream errors, and static model input | `gemini-2.5-flash` deprecated Dec 1, 2026; httpx URL boilerplate cut off `error.message` | Switched default to `gemini-flash-latest`, added dict/list JSON `error.message` parser, live `/v1/models` discovery, and sidebar model dropdown — live-verified **100% (5/5)** with Gemini |
+| 10 | Tabs & benchmark fired errors without validated dataset or active ML model | `Analytics` called `/overview` immediately; Benchmark `Q15` failed silently until training | Added `is_selected_validated` guards on all 4 tabs + `/health` `has_active_model` flag with warnings in ML & Benchmark |
+| 11 | `get_store` race, `_experiments` growth, sync benchmark semaphore, rate limit & Render lifecycle | Missing `Lock`, unbounded `_experiments`, unsynchronized sync benchmark, missing rate limit, missing `python-dotenv` dep, missing `SIGTERM`/`maxUploadSize` in `run_app.py`, deprecated `use_container_width` | All fixed and verified across **34 passing tests** |
 
-### 4.B. Open Issues for Next Investigation Step
+### 4.B. Remaining Items Before Render Deployment
 
-1. **Google Gemini HTTP 404 with default `gemini-2.5-flash` (High Priority)**
-   - **Observed error:** `404 Not Found` on `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
-   - **Root cause (from Gemini API docs):** `gemini-2.5-flash` was deprecated/restricted effective December 1, 2026.
-   - **Planned fix:** update default Gemini model to `gemini-flash-latest` and return live `available_models` from `GET .../models` during session creation to populate a model selector and auto-fallback when needed.
-2. **Truncated upstream error messages (`| [{ "error": {`) (High Priority)**
-   - **Root cause:** httpx's boilerplate error message consumes the first ~200 characters before the provider JSON body.
-   - **Planned fix:** parse `error.message` directly from dict/list JSON error payloads instead of slicing raw `str(exc)`.
-3. **Live end-to-end verification across all 4 BYOK providers (Medium Priority)**
-   - Current automated coverage uses `httpx.MockTransport`; live validation with real keys (`Gemini`, `Claude`, `OpenAI`, `Groq`) is still pending for tool calling, `response_format`, and quick benchmark pass rate.
-4. **`Dockerfile` + Render Free (512 MB RAM) tuning (Medium Priority)**
-   - Deferred until Docker/WSL access is available; align Streamlit `--server.maxUploadSize` with the 10 MB cloud cap and profile peak RAM across FastAPI + Streamlit + 6 ML models.
-5. **Known free-tier container trade-offs**
+1. **Live operational smoke test on `Claude`, `OpenAI`, and `Groq` (Medium Priority)**
+   - End-to-end DB-free cloud flow + 10k CSV truncation + Copilot + ML + Quick Benchmark (**100% / 5-5**) is live-verified on **Google Gemini**; live checks on `Claude`, `OpenAI`, and `Groq` remain optional before launch.
+2. **`Dockerfile` / `.dockerignore` + 512 MB Render Free RAM profiling (High Priority for Deploy)**
+   - Create `Dockerfile` (Python 3.11-slim exposing `$PORT` running `python scripts/run_app.py`) and `.dockerignore` on a Docker-enabled host, and monitor peak RAM across FastAPI + Streamlit + 6 ML models on 10,000 rows.
+3. **Known free-tier container trade-offs**
    - Single-process `InMemoryStore` clears datasets/models/sessions on container restart/hibernation and shares in-memory datasets per demo instance (BYOK keys remain strictly isolated per opaque session token).
