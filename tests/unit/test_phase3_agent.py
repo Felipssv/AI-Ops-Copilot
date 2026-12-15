@@ -843,6 +843,7 @@ def test_byok_adapters_extract_wrapped_json_merge_roles_and_surface_http_body() 
     err_adapter = OpenAICompatibleAdapter(
         provider_name="openai",
         api_key="sk-secret-quota-123",
+        max_retries=0,
         transport=httpx.MockTransport(
             lambda _req: httpx.Response(
                 429,
@@ -907,3 +908,84 @@ def test_byok_gemini_list_error_parsing_and_model_discovery() -> None:
     assert discovered == ["gemini-3.5-flash-lite", "gemini-flash-latest"]
     assert pick_best_available_model("gemini", "gemini-2.5-flash", discovered) == "gemini-flash-latest"
     assert pick_best_available_model("gemini", "gemini-3.5-flash-lite", discovered) == "gemini-3.5-flash-lite"
+
+
+def test_byok_retry_on_503_and_no_retry_on_401() -> None:
+    # 1. Pico transitório 503 na tentativa 1 seguido de 200 na tentativa 2 recupera automaticamente
+    attempts = [0]
+    waits: list[float] = []
+
+    def _transient_503(_req: httpx.Request) -> httpx.Response:
+        attempts[0] += 1
+        if attempts[0] == 1:
+            return httpx.Response(
+                503,
+                json={"error": {"message": "This model is currently experiencing high demand."}},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "action": "final_answer",
+                                    "answer": "Recuperado após pico 503.",
+                                    "evidence": [],
+                                    "limitations": [],
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    retrying_gemini = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-retry-key",
+        transport=httpx.MockTransport(_transient_503),
+        max_retries=2,
+        sleep_fn=waits.append,
+    )
+    recovered = retrying_gemini.generate_turn([{"role": "user", "content": "Oi"}])
+    assert recovered.answer == "Recuperado após pico 503."
+    assert attempts[0] == 2
+    assert waits == [1.5]
+
+    # 2. Erro 401 falha imediatamente sem desperdicar tentativas de retry
+    auth_attempts = [0]
+
+    def _always_401(_req: httpx.Request) -> httpx.Response:
+        auth_attempts[0] += 1
+        return httpx.Response(401, json={"error": {"message": "Invalid API key"}})
+
+    auth_adapter = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-invalid",
+        transport=httpx.MockTransport(_always_401),
+        max_retries=2,
+        sleep_fn=lambda _: None,
+    )
+    with pytest.raises(LLMUnavailableError):
+        auth_adapter.generate_turn([{"role": "user", "content": "Oi"}])
+    assert auth_attempts[0] == 1
+
+    # 3. 503 persistente após esgotar retries exibe mensagem específica de sobrecarga (não erro de API Key)
+    persistent_adapter = OpenAICompatibleAdapter(
+        provider_name="gemini",
+        api_key="AIza-overloaded",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                503,
+                json={"error": {"message": "This model is currently experiencing high demand."}},
+            )
+        ),
+        max_retries=1,
+        sleep_fn=lambda _: None,
+    )
+    with pytest.raises(LLMUnavailableError) as exc_503:
+        persistent_adapter.generate_turn([{"role": "user", "content": "Oi"}])
+    assert "sobrecarregado" in exc_503.value.message.lower()
+    assert exc_503.value.details["status_code"] == 503

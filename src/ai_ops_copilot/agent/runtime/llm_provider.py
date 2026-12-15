@@ -1,6 +1,7 @@
 import json
 import re
-from typing import Any, Protocol
+import time
+from typing import Any, Callable, Protocol
 
 import httpx
 
@@ -218,6 +219,77 @@ def _http_error_reason(exc: httpx.HTTPError, secret: str) -> str:
     else:
         raw = str(exc)
     return _sanitize_error_reason(RuntimeError(raw), secret)
+
+
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_TRANSIENT_HTTP_ERRORS = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+)
+
+
+def _format_provider_http_error_message(provider_name: str, status_code: int | None) -> str:
+    if status_code == 503:
+        return (
+            f"O provedor '{provider_name}' está temporariamente sobrecarregado (HTTP 503). "
+            "Tente novamente em instantes ou selecione outro modelo no menu lateral."
+        )
+    if status_code == 429:
+        return (
+            f"Limite de requisições ou cota atingido em '{provider_name}' (HTTP 429). "
+            "Aguarde alguns segundos ou troque de modelo."
+        )
+    return f"Falha ao consultar o provedor '{provider_name}'. Verifique sua API Key e cota."
+
+
+def _post_json_with_retry(
+    *,
+    provider_name: str,
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    api_key: str,
+    timeout_seconds: float,
+    transport: httpx.BaseTransport | None,
+    max_retries: int = 2,
+    base_backoff_seconds: float = 1.5,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Executa POST JSON com retry curto em picos transitórios (503/429/timeout)."""
+    attempts = max(0, int(max_retries)) + 1
+    with httpx.Client(timeout=timeout_seconds, transport=transport) as client:
+        for attempt in range(attempts):
+            try:
+                resp = client.post(url, json=payload, headers=headers)
+                if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < attempts - 1:
+                    sleep_fn(base_backoff_seconds * (attempt + 1))
+                    continue
+                resp.raise_for_status()
+                return resp.json()
+            except _TRANSIENT_HTTP_ERRORS as exc:
+                if attempt < attempts - 1:
+                    sleep_fn(base_backoff_seconds * (attempt + 1))
+                    continue
+                raise LLMUnavailableError(
+                    message=f"Falha temporária de conexão ao consultar '{provider_name}'. Tente novamente.",
+                    details={
+                        "provider": provider_name,
+                        "status_code": None,
+                        "reason": _http_error_reason(exc, api_key),
+                    },
+                ) from exc
+            except httpx.HTTPError as exc:
+                status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                raise LLMUnavailableError(
+                    message=_format_provider_http_error_message(provider_name, status_code),
+                    details={
+                        "provider": provider_name,
+                        "status_code": status_code,
+                        "reason": _http_error_reason(exc, api_key),
+                    },
+                ) from exc
+    raise RuntimeError("Loop de retry encerrado inesperadamente.")
 
 
 def build_ollama_turn_json_schema() -> dict[str, Any]:
@@ -510,6 +582,8 @@ class OpenAICompatibleAdapter:
         model_name: str | None = None,
         timeout_seconds: float = 60.0,
         transport: httpx.BaseTransport | None = None,
+        max_retries: int = 2,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         normalized_provider = provider_name.strip().lower()
         if normalized_provider not in _OPENAI_COMPAT_ENDPOINTS:
@@ -529,6 +603,8 @@ class OpenAICompatibleAdapter:
         self._api_key = clean_key
         self._timeout_seconds = timeout_seconds
         self._transport = transport
+        self._max_retries = max_retries
+        self._sleep_fn = sleep_fn
 
     def health_check(self) -> bool:
         return bool(self._api_key)
@@ -556,24 +632,21 @@ class OpenAICompatibleAdapter:
             "Content-Type": "application/json",
         }
         try:
-            with httpx.Client(timeout=self._timeout_seconds, transport=self._transport) as client:
-                resp = client.post(self.endpoint_url, json=payload, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
-        except httpx.HTTPError as exc:
-            status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-            raise LLMUnavailableError(
-                message=f"Falha ao consultar o provedor '{self.provider_name}'. Verifique sua API Key e cota.",
-                details={
-                    "provider": self.provider_name,
-                    "status_code": status_code,
-                    "reason": _http_error_reason(exc, self._api_key),
-                },
-            ) from exc
-
-        try:
+            data = _post_json_with_retry(
+                provider_name=self.provider_name,
+                url=self.endpoint_url,
+                payload=payload,
+                headers=headers,
+                api_key=self._api_key,
+                timeout_seconds=self._timeout_seconds,
+                transport=self._transport,
+                max_retries=self._max_retries,
+                sleep_fn=self._sleep_fn,
+            )
             raw_content = data["choices"][0]["message"]["content"]
             return LLMTurnResponse.model_validate_json(_extract_json_payload(raw_content))
+        except LLMUnavailableError:
+            raise
         except Exception as exc:
             raise LLMUnavailableError(
                 message=f"Resposta inválida retornada por '{self.provider_name}'.",
@@ -593,6 +666,8 @@ class AnthropicAdapter:
         model_name: str | None = None,
         timeout_seconds: float = 60.0,
         transport: httpx.BaseTransport | None = None,
+        max_retries: int = 2,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         clean_key = (api_key or "").strip()
         if not clean_key:
@@ -606,6 +681,8 @@ class AnthropicAdapter:
         self._api_key = clean_key
         self._timeout_seconds = timeout_seconds
         self._transport = transport
+        self._max_retries = max_retries
+        self._sleep_fn = sleep_fn
 
     def health_check(self) -> bool:
         return bool(self._api_key)
@@ -659,28 +736,25 @@ class AnthropicAdapter:
             "Content-Type": "application/json",
         }
         try:
-            with httpx.Client(timeout=self._timeout_seconds, transport=self._transport) as client:
-                resp = client.post(self.endpoint_url, json=payload, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
-        except httpx.HTTPError as exc:
-            status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-            raise LLMUnavailableError(
-                message="Falha ao consultar o provedor 'claude'. Verifique sua API Key e cota.",
-                details={
-                    "provider": "claude",
-                    "status_code": status_code,
-                    "reason": _http_error_reason(exc, self._api_key),
-                },
-            ) from exc
-
-        try:
+            data = _post_json_with_retry(
+                provider_name="claude",
+                url=self.endpoint_url,
+                payload=payload,
+                headers=headers,
+                api_key=self._api_key,
+                timeout_seconds=self._timeout_seconds,
+                transport=self._transport,
+                max_retries=self._max_retries,
+                sleep_fn=self._sleep_fn,
+            )
             blocks = data.get("content", [])
             text_block = next(
                 (b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"),
                 "",
             )
             return LLMTurnResponse.model_validate_json(_extract_json_payload(text_block))
+        except LLMUnavailableError:
+            raise
         except Exception as exc:
             raise LLMUnavailableError(
                 message="Resposta inválida retornada por 'claude'.",
