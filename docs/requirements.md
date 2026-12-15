@@ -1,9 +1,9 @@
 # AI Ops Copilot — Especificação de Requisitos e Rastreabilidade
 
-> **Status:** Especificação Consolidada (MVP + Branch `upload-on-render`)  
-> **Versão:** 1.1.0 (`upload-on-render`)  
+> **Status:** Especificação Consolidada e em Produção (`main` @ Render)  
+> **Versão:** 1.2.0 (`main` — [https://ai-ops-copilot-0xpk.onrender.com/](https://ai-ops-copilot-0xpk.onrender.com/))  
 > **Domínio:** Análise Operacional de Delivery (Dados Sintéticos e CSV Externo)  
-> **Execução:** Híbrida — 100% Local por padrão (`DEPLOY_MODE=local`) ou Modo Cloud/Render (`DEPLOY_MODE=cloud`) com BYOK efêmero e `InMemoryStore`
+> **Execução:** Híbrida — 100% Local por padrão (`DEPLOY_MODE=local`) ou Contêiner Único Docker / Render (`DEPLOY_MODE=cloud`) com BYOK efêmero (`Fernet` + retry `503`/`429`) e `InMemoryStore`
 
 ---
 
@@ -21,9 +21,9 @@ O **AI Ops Copilot** resolve esse problema permitindo que um **Analista de Opera
 4. Interaja em linguagem natural com um agente de IA local que aciona ferramentas analíticas determinísticas, retornando respostas fundamentadas em evidências rastreáveis e explicitando hipóteses, recomendações e limitações.
 5. Avalie cientificamente tanto os modelos de ML quanto o comportamento do agente por meio de benchmarks reproduzíveis.
 
-### 1.2. Escopo Consolidado (MVP + Branch `upload-on-render`)
+### 1.2. Escopo Consolidado (MVP + Cloud / Docker / Render na `main`)
 
-| Incluído no Projeto (`upload-on-render`) | Fora do Escopo Atual |
+| Incluído no Projeto (`main` em Produção) | Fora do Escopo Atual |
 |---|---|
 | Execução 100% local padrão (`DEPLOY_MODE=local`) **e** modo demonstração em nuvem (`DEPLOY_MODE=cloud` sem banco obrigatório) | Arquitetura distribuída, Kubernetes ou *auto-scaling* multi-nó |
 | Um dataset ativo por contexto de análise (onboarding vazio em nuvem, sem dados pré-carregados) | Gestão multiempresa (*multi-tenant*) ou RBAC corporativo |
@@ -34,7 +34,8 @@ O **AI Ops Copilot** resolve esse problema permitindo que um **Analista de Opera
 | Benchmark reproduzível de ML e do Agente (30 perguntas) | *Fine-tuning* de modelos de linguagem (LLMs) |
 | Backend em FastAPI e interface em Streamlit (sem `localStorage`) | Frontend SPA complexo em React |
 | Persistência adaptativa (`PostgreSQL` ou `InMemoryStore` FIFO + sistema de arquivos confinado) | Bancos distribuídos ou *vector stores* dedicados |
-| Logs sanitizados, handler global `500` e 33 testes automatizados | Plataformas externas pagas de observabilidade |
+| Empacotamento Docker (`python:3.11-slim`, não-root `appuser`, `mem_limit: 512m`) e deploy em produção no Render | Orquestração distribuída multi-nó em produção |
+| Logs sanitizados, handler global `500`, retry `503`/`429` em BYOK e **35 testes automatizados** | Plataformas externas pagas de observabilidade |
 
 ---
 
@@ -223,13 +224,13 @@ A tabela abaixo conecta cada Requisito Funcional (RF) aos módulos arquiteturais
 
 ---
 
-## 8. Definição de Pronto (Definition of Done — Branch `upload-on-render`)
+## 8. Definição de Pronto (Definition of Done — Produção na `main`)
 
-O projeto na branch `upload-on-render` atende aos critérios abaixo quando executável segundo o [`README.md`](../README.md) e [`docs/render_branch_report.md`](render_branch_report.md):
+O projeto na branch consolidada `main` (publicado em [`https://ai-ops-copilot-0xpk.onrender.com/`](https://ai-ops-copilot-0xpk.onrender.com/)) atende aos critérios abaixo conforme documentado no [`README.md`](../README.md) e [`docs/render_branch_report.md`](render_branch_report.md):
 
-1. Executar a suíte completa de testes automatizados (`pytest -v`) com **33/33 testes aprovados**.
-2. Iniciar em `DEPLOY_MODE=cloud` sem banco PostgreSQL (`STORAGE_BACKEND=memory`), exibindo estado inicial vazio com instruções claras de onboarding e `/docs` bloqueado.
+1. Executar a suíte completa de testes automatizados (`pytest -v`) com **35/35 testes aprovados**.
+2. Iniciar em `DEPLOY_MODE=cloud` sem banco PostgreSQL (`STORAGE_BACKEND=memory`) — localmente ou via Docker (`docker compose up -d --build`) dentro do teto de **512 MB** (pico medido em **430 MB** durante treino completo de ML) —, exibindo estado inicial vazio com instruções claras de onboarding e `/docs` bloqueado.
 3. Rejeitar arquivos binários/maliciosos no upload antes de tocar o disco e aplicar corte seguro automático com aviso quando um CSV válido exceder 10 MB ou 10.000 linhas em cloud.
-4. Conectar uma chave BYOK via token opaco (`LLMSessionVault`) com limpeza imediata do campo no navegador, expiração por TTL e revogação manual.
-5. Executar o pipeline completo (validação -> analytics -> ML com `n_jobs=1` -> inferência -> copiloto -> benchmark) tanto no modo cloud quanto no modo local com Ollama e PostgreSQL.
+4. Conectar uma chave BYOK via token opaco (`LLMSessionVault`) com descoberta de modelos em `/v1/models`, limpeza imediata do campo no navegador, expiração por TTL, retry automático `503`/`429` e revogação manual.
+5. Executar o pipeline completo (validação -> analytics -> ML com `n_jobs=1` -> inferência -> copiloto -> benchmark) tanto no modo cloud/Render quanto no modo local com Ollama e PostgreSQL.
 

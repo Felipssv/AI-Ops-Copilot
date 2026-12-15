@@ -101,6 +101,10 @@ All runs below executed **100% locally on CPU** (**Ollama `qwen2.5:3b`** at `htt
 
 ---
 
-## 6. Multi-Provider BYOK Extension (`upload-on-render`)
+## 6. Production Multi-Provider BYOK (Cloud / Render)
 
-On branch `upload-on-render`, the exact same deterministic pipeline (`Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, `CA-AGENT-02`, and `_detect_answer_target_mismatch`) supports **BYOK** cloud adapters (`Gemini`, `Claude`, `OpenAI`, `Groq`) authenticated through `LLMSessionVault` (covered by **33 passing tests** in `pytest -v`). See [`docs-en/render_branch_report.md`](render_branch_report.md) for resolved issues and open BYOK items (including the `gemini-2.5-flash` HTTP 404 deprecation).
+Consolidated into `main` and deployed live on Render ([`https://ai-ops-copilot-0xpk.onrender.com/`](https://ai-ops-copilot-0xpk.onrender.com/)), the exact same deterministic pipeline (`Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, `CA-AGENT-02`, and `_detect_answer_target_mismatch`) powers cloud **BYOK** adapters (`Gemini`, `Claude`, `OpenAI`, `Groq`) authenticated through `LLMSessionVault`, covered by **35 passing automated tests** (`pytest -v`).
+
+- **Updated Gemini default & live `/v1/models` discovery:** replaced the deprecated `gemini-2.5-flash` default (retired Dec 2026) with `gemini-flash-latest` and dynamic sidebar model selection backed by `/v1/models`.
+- **Live Cloud Gemini BYOK Quick Benchmark (DB-free mode):** **100.0% (5/5)** pass rate after ML training (`6.14 s` average latency, `12.55 s` P95).
+- **Post-deploy transient resilience (`HTTP 503`/`429`):** after hitting a transient upstream `HTTP 503` (*high demand*) on `Q01` on the live Render deployment (while the remaining 4 categories passed at `1.83 s` average latency), `OpenAICompatibleAdapter` and `AnthropicAdapter` now include `_post_json_with_retry` (up to 2 automatic retries with `1.5s`/`3.0s` linear backoff) plus clear `503`/`429` user messages. See [`docs-en/render_branch_report.md`](render_branch_report.md) for the full timeline.

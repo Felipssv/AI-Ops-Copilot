@@ -1,9 +1,9 @@
-# Relatório da Branch `upload-on-render` — Preparação Cloud, Segurança BYOK e Problemas Identificados
+# Relatório de Cloud, Docker e Deploy no Render (Origem: `upload-on-render` -> `main`)
 
-> **Branch:** `upload-on-render` (baseada em `main` @ `75355ab`)  
-> **Suíte de Testes:** **34 passed** (`pytest -v`) e `py_compile` limpo  
-> **Validação ao Vivo (Modo Cloud Sem Banco + Gemini BYOK):** **100,0% (5/5)** no Teste Rápido | Latência Média: **6,14 s** | P95: **12,55 s**  
-> **Escopo adiado propositalmente:** `Dockerfile` e deploy efetivo no Render (aguardando ambiente com Docker/WSL habilitado).
+> **Status:** **Integrada à `main` (`3f56ef6`) e Publicada ao Vivo no Render** — [**https://ai-ops-copilot-0xpk.onrender.com/**](https://ai-ops-copilot-0xpk.onrender.com/)  
+> **Suíte de Testes:** **35 passed** (`pytest -v`) e `py_compile` limpo  
+> **Memória em Container Docker (512 MB cap):** Pico medido em **430 MB** durante treino completo de 6 modelos em 10.000 linhas  
+> **Validação ao Vivo (Modo Cloud Sem Banco + Gemini BYOK):** **100,0% (5/5)** no Teste Rápido (`6,14 s` média | `12,55 s` P95) + endurecimento contra picos transitórios `HTTP 503`/`429` em produção.
 
 ---
 
@@ -18,7 +18,7 @@ Adaptar o **AI Ops Copilot** — originalmente concebido para execução 100% lo
 
 ---
 
-## 2. Histórico de Commits da Branch (`main..HEAD`)
+## 2. Histórico de Evolução até a `main` (`75355ab` -> Produção)
 
 | Ordem | Commit | Escopo | Resumo |
 |---:|---|---|---|
@@ -35,6 +35,15 @@ Adaptar o **AI Ops Copilot** — originalmente concebido para execução 100% lo
 | 11 | `b2e9003` | `data` | Blinda todas as 12 colunas do CSV contra payloads/tipos inválidos e cria corte seguro por MB/linhas |
 | 12 | `03980e2` | `api` | Expõe `/api/v1/llm/session`, sobe upload cloud para 10 MB com corte automático e adiciona testes E2E |
 | 13 | `3bfc352` | `dashboard` | Troca chave persistida em sessão por token opaco (`clear_on_submit=True`) e preserva alertas do chat/upload |
+| 14 | `943123e` | `api` | Corrige anotações `OrderedDict` fora de atributos `app.state.*` (Pylance) |
+| 15 | `d5cc1f8` | `deps` | Declara `python-dotenv`, `xgboost`, `catboost` e `psycopg[binary]` nas dependências do projeto |
+| 16 | `5e38791` | `agent` | Atualiza padrão Gemini para `gemini-flash-latest`, extrai `error.message` JSON e descobre modelos via `/v1/models` |
+| 17 | `7de24fc` | `api` | Adiciona lock em `get_store()`, evicção de `_experiments`, semáforo no benchmark síncrono, rate limit 15/min em `/llm/session` e `has_active_model` em `/health` |
+| 18 | `648ef85` | `dashboard` | Adiciona dropdown dinâmico de modelos, travas de aba/modelo ausente e suporte `SIGTERM`/`maxUploadSize` em `run_app.py` |
+| 19 | `ae5e6de` | `docker` | Cria `Dockerfile` (`python:3.11-slim`, `libgomp1`, não-root `appuser`, `HEALTHCHECK`), `.dockerignore` e `docker-compose.yml` (`mem_limit: 512m`) |
+| 20 | `fb82970` | `docs` | Documenta execução Docker e passo a passo de deploy no Render |
+| 21 | `3f56ef6` | `merge` | Integra toda a entrega da branch `upload-on-render` na `main` (`--no-ff`) para auto-deploy no Render |
+| 22 | `fd393ad` | `agent` | Adiciona `_post_json_with_retry` (`503`/`429`/5xx/rede com backoff `1,5s`/`3,0s`) após pico `HTTP 503` observado ao vivo no Render |
 
 ---
 
@@ -63,6 +72,11 @@ Adaptar o **AI Ops Copilot** — originalmente concebido para execução 100% lo
 - Confinamento de caminho em `load_model_pipeline` (`Path.resolve().is_relative_to(...)`) e nome de arquivo validado por regex.
 - Travamento do campo `URL da API` na sidebar em `DEPLOY_MODE=cloud` (mitiga SSRF via UI).
 
+### 3.4. Dockerização em Contêiner Único e Deploy no Render
+- **Imagem enxuta e segura ([`Dockerfile`](../Dockerfile)):** construída sobre `python:3.11-slim` (~130 MB base), instala apenas `libgomp1` (requisito OpenMP do XGBoost), usa cache de camada (`COPY requirements.txt` antes do código), cria grupo/usuário dedicados sem privilégios de `root` (`groupadd --system appgroup && useradd --system --gid appgroup --create-home appuser`), usa `CMD ["python", "scripts/run_app.py"]` em forma `exec` para entregar `SIGTERM` ao PID 1 e define `HEALTHCHECK` duplo (`/api/v1/health` na porta `8000` e `/_stcore/health` na porta `$PORT`).
+- **Contexto enxuto ([`.dockerignore`](../.dockerignore)) e limite de RAM ([`docker-compose.yml`](../docker-compose.yml)):** exclui `venv/`, `.git/`, `tests/`, `docs/`, CSVs e `.joblib` locais; testado localmente sob `mem_limit: 512m` com **pico medido de 430 MB** durante treino completo de 6 modelos em 10.000 linhas (~82 MB de margem abaixo do teto de 512 MB do Render Free).
+- **Deploy em Produção (`https://ai-ops-copilot-0xpk.onrender.com/`):** publicado como Web Service (Runtime: Docker, Branch: `main`, Health Check Path: `/_stcore/health`, `DEPLOY_MODE=cloud`, `STORAGE_BACKEND=memory`, `LLM_SESSION_TTL_SECONDS=1200`), mantendo o FastAPI privado em `127.0.0.1:8000` e expondo apenas o Streamlit em `0.0.0.0:$PORT`.
+
 ---
 
 ## 4. Problemas Enxergados até Agora
@@ -81,16 +95,15 @@ Adaptar o **AI Ops Copilot** — originalmente concebido para execução 100% lo
 | 8 | Erro Pylance em `api/main.py` (`reportInvalidTypeForm`) | Anotações `OrderedDict[...]` diretamente em atributos `app.state.*` | Movidas para variáveis locais tipadas (`943123e`) |
 | 9 | HTTP 404 no Gemini + erro upstream truncado + falta de seletor de modelo | `gemini-2.5-flash` descontinuado em 01/12/2026; URL Mozilla no texto do `httpx` cortava `error.message` | Padrão alterado para `gemini-flash-latest`, parser direto de `error.message` (dict/lista), auto-descoberta via `/v1/models` e dropdown de modelos na sidebar — validado ao vivo com **100% (5/5)** no Teste Rápido |
 | 10 | Abas e benchmark disparavam erros sem dataset validado ou modelo treinado | `Analytics` rodava `/overview` no dataset recém-enviado e `Benchmark` falhava `Q15` sem modelo ativo | Adicionadas travas `is_selected_validated` nas 4 abas + flag `has_active_model` em `/health` com aviso nas abas `ML` e `Benchmark` |
-| 11 | Race condition, vazamento em `_experiments`, concorrência e shutdown Render | `get_store()` sem `Lock`, `_experiments` sem limpeza na evicção FIFO, `/benchmarks/agent` síncrono sem semáforo, falta de rate limit em `/llm/session`, `python-dotenv` ausente das deps, `SIGTERM` e `--server.maxUploadSize` ausentes em `run_app.py` | Todos corrigidos e cobertos nos 34 testes (`pytest -v`) |
+| 11 | Race condition, vazamento em `_experiments`, concorrência e shutdown Render | `get_store()` sem `Lock`, `_experiments` sem limpeza na evicção FIFO, `/benchmarks/agent` síncrono sem semáforo, falta de rate limit em `/llm/session`, `python-dotenv` ausente das deps, `SIGTERM` e `--server.maxUploadSize` ausentes em `run_app.py` | Todos corrigidos e cobertos na suíte `pytest -v` (`7de24fc`, `648ef85`, `d5cc1f8`) |
+| 12 | Erro `HTTP 503` transitório do Gemini em produção no Render | Picos temporários de demanda na API gratuita/pública do Gemini fizeram a `Q01` falhar uma vez no benchmark ao vivo (4 outras categorias passaram em `1,83 s` média) | Adicionado `_post_json_with_retry` (até 2 retentativas, backoff `1,5s`/`3,0s`) e mensagens específicas de `503`/`429` em `OpenAICompatibleAdapter` e `AnthropicAdapter` (**35 passed**) |
 
 ---
 
-### 4.B. Problemas e Etapas EM ABERTO (para finalização do deploy no Render)
+### 4.B. Itens Opcionais e Trade-offs Conhecidos em Produção (Render Free)
 
-1. **Validação operacional ao vivo em `Claude`, `OpenAI` e `Groq` (Prioridade Média)**
-   - O fluxo completo com corte em 10.000 linhas + Copiloto + ML + Teste Rápido (100% / 5-5) já foi validado ao vivo com **Google Gemini**. Falta apenas repetir um teste rápido ao vivo caso queira validar os endpoints de `Claude`, `OpenAI` e `Groq` fora do `MockTransport`.
-2. **Criação do `Dockerfile` / `.dockerignore` + perfilamento de RAM nos 512 MB do Render Free (Prioridade Alta para o deploy)**
-   - Criar `Dockerfile` (Python 3.11-slim expondo `$PORT` e executando `python scripts/run_app.py`) e `.dockerignore` quando estiver em máquina com Docker/WSL.
-   - Medir o pico de RAM dentro de um container de 512 MB durante o treino de 6 modelos em 10.000 linhas (`FastAPI + Streamlit + XGBoost + CatBoost`).
-3. **Limitações estruturais conhecidas em hospedagem gratuita (Render Free)**
-   - Estado compartilhado em processo único (`InMemoryStore`) e reset de datasets/modelos/sessões ao hibernar ou reiniciar o container (adequado para demo pública; chaves BYOK permanecem cifradas em RAM e isoladas por token opaco).
+1. **Validação operacional ao vivo opcional em `Claude`, `OpenAI` e `Groq`**
+   - O fluxo completo com corte em 10.000 linhas + Copiloto + ML + Teste Rápido (**100% / 5-5**) foi validado ao vivo com **Google Gemini**, além do deploy público no Render. Testes com chaves reais de `Claude`, `OpenAI` e `Groq` seguem opcionais (endpoints cobertos hoje via `httpx.MockTransport` na suíte `pytest`).
+2. **Trade-offs inerentes ao plano gratuito (Render Free 512 MB)**
+   - **Cold start:** após ~15 minutos sem tráfego, o container hiberna e leva ~40–60s para despertar na primeira requisição.
+   - **Estado efêmero em processo único:** o `InMemoryStore` limpa datasets, modelos treinados e sessões BYOK quando o container reinicia ou hiberna; caso o mesmo serviço esteja aberto sem sessão BYOK isolada, tokens opacos continuam estritamente isolados por visitante (`X-LLM-Session-Token`).

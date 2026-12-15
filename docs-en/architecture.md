@@ -1,9 +1,9 @@
 # AI Ops Copilot — Software Architecture and Technical Contracts
 
-> **Status:** Consolidated Architecture (Phases 0–5 + Branch `upload-on-render`)  
-> **Version:** 1.1.0 (`upload-on-render`)  
-> **Architectural Style:** Modular Monolith in Python  
-> **Core Stack:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · XGBoost · CatBoost · PostgreSQL / `InMemoryStore` · Ollama / BYOK (`Fernet`) · pytest
+> **Status:** Consolidated Production Architecture (Phases 0–6 — `main` Live on Render)  
+> **Version:** 1.2.0 (`main` — [Live on Render](https://ai-ops-copilot-0xpk.onrender.com/))  
+> **Architectural Style:** Modular Monolith in Python (Single-Container Docker Deployment)  
+> **Core Stack:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · XGBoost · CatBoost · PostgreSQL / `InMemoryStore` · Ollama / BYOK (`Fernet` + `503`/`429` Retry) · Docker · Render · pytest
 
 ---
 
@@ -15,7 +15,7 @@
 1. **AI as a Controlled Component:** The LLM (local Ollama or user-provided BYOK adapter) acts strictly as an intent interpreter, tool selector, and grounded response synthesizer. All calculations, aggregations, and ML predictions execute deterministically on the backend.
 2. **Explicit, Decoupled Boundaries:** A single repository and backend process internally partitioned into clean layers connected by typed **Pydantic** contracts, preventing coupling between UI, business rules, ML pipelines, and LLM providers.
 3. **Training Isolated from Inference:** Model training (`ml.training`) produces versioned artifacts (`ModelArtifact`) confined to `artifacts/models/`, with concurrency semaphores and `n_jobs=1` in cloud mode. Online inference (`ml.inference`) loads artifacts from cache/disk for fast predictions.
-4. **Local-First Default with Isolated Cloud BYOK Mode:** In `DEPLOY_MODE=local`, the entire stack (FastAPI, PostgreSQL, Ollama) runs on `localhost` / `127.0.0.1`. In `DEPLOY_MODE=cloud` (`upload-on-render`), the app runs DB-optional via FIFO `InMemoryStore`, empty onboarding, zero `localStorage`, and BYOK keys (`Gemini`, `Claude`, `OpenAI`, `Groq`) sealed in RAM by `LLMSessionVault` (`Fernet` + opaque token + sliding TTL).
+4. **Local-First Default with Isolated Cloud BYOK Mode:** In `DEPLOY_MODE=local`, the entire stack (FastAPI, PostgreSQL, Ollama) runs on `localhost` / `127.0.0.1`. In `DEPLOY_MODE=cloud` (live on Render), the app runs DB-optional via FIFO `InMemoryStore`, empty onboarding, zero `localStorage`, and BYOK keys (`Gemini`, `Claude`, `OpenAI`, `Groq`) sealed in RAM by `LLMSessionVault` (`Fernet` + opaque token + sliding TTL + `503`/`429` auto-retry).
 5. **Scientific Reproducibility:** Random seeds (`random_seed`), SHA-256 dataset hashes, training configurations, and model versions are recorded for full auditability.
 
 ---
@@ -106,6 +106,24 @@ flowchart LR
     D6 -.->|"Immutable Versioned Artifact"| I3
 ```
 
+### 2.4. Docker Container & Render Deployment Topology (Single Container)
+
+To run publicly on **Render Free (512 MB RAM)** without multi-service hosting costs or exposing internal API routes directly, [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore), [`docker-compose.yml`](../docker-compose.yml), and [`scripts/run_app.py`](../scripts/run_app.py) package the stack into one non-root container (`python:3.11-slim`, `libgomp1`, `appuser:appgroup`, measured at **430 MB peak RAM** during full 6-model ML training):
+
+```mermaid
+flowchart TD
+    EXT["Browser / Render HTTPS Router"] -->|"Dynamic PORT -> /_stcore/health and UI"| PUB["Streamlit Public UI (0.0.0.0:PORT)"]
+    subgraph CONT["Single Docker Container (python:3.11-slim · appuser · 512 MB cap)"]
+        SUP["scripts/run_app.py (PID 1 · SIGTERM handler)"] -->|"Starts & polls health (45s timeout)"| API["Private FastAPI (127.0.0.1:8000 /api/v1)"]
+        SUP -->|"Starts after API ready (--server.maxUploadSize 15)"| PUB
+        PUB -->|"Loopback HTTP + X-LLM-Session-Token"| API
+        API -->|"Fernet-encrypted RAM"| VAULT["LLMSessionVault (Sliding TTL)"]
+        API -->|"FIFO eviction"| MEM["InMemoryStore + Confined Disk (artifacts/models)"]
+        HC["Docker HEALTHCHECK (30s)"] -->|"Local probes"| API & PUB
+    end
+    API -->|"HTTPS BYOK + 503/429 Backoff Retry"| EXTLLM["Gemini / Claude / OpenAI / Groq"]
+```
+
 ---
 
 ## 3. Repository Structure and Layer Boundaries
@@ -138,6 +156,7 @@ flowchart LR
 - **Grammar-Constrained Structured JSON:** `OllamaAdapter` passes a dynamically built JSON Schema derived from domain enums directly in `"format"`, preventing malformed JSON, invalid tool names, or text inside numeric fields at the token level.
 - **Strict Tool Allowlist & Iteration Cap:** Maximum 3 tool calls per user turn.
 - **Protocol & Factual Self-Correction:** Automatic recovery loops for `INVALID_TOOL_ARGUMENTS`, premature `INVALID_AGENT_EVIDENCE` (`max_evidence_retries = 1`), and competing-label swaps against `answer_target` (`max_fidelity_retries = 1`).
+- **Reliability & Resiliency Controls:** `_post_json_with_retry` automatically retries transient HTTP `429`/`500`/`502`/`503`/`504` responses and network timeouts up to 2 times (`1.5s` / `3.0s` linear backoff) across `OpenAICompatibleAdapter` and `AnthropicAdapter`, returning clear overload (`503`) or quota (`429`) guidance if exhaustion persists.
 - **Prompt Injection Defense:** User inputs and tool outputs are treated strictly as data blocks; injection attempts (e.g., `DROP TABLE`) are flagged and neutralized.
 
 ---
@@ -146,8 +165,8 @@ flowchart LR
 
 | Domain | Method & Endpoint | Responsibility |
 |---|---|---|
-| **Health** | `GET /api/v1/health` | API status, `deploy_mode`, `storage_backend`, `max_upload_mb`, `max_upload_rows` |
-| **BYOK Session** | `POST/GET/DELETE /api/v1/llm/session` | Validate BYOK API key via `/v1/models`, issue opaque token (`Fernet` in RAM + TTL), query TTL, revoke session |
+| **Health** | `GET /api/v1/health` | API status, `deploy_mode`, `storage_backend`, `has_active_model`, and upload limits (`max_upload_mb`, `max_upload_rows`) |
+| **BYOK Session** | `POST/GET/DELETE /api/v1/llm/session` | Validate BYOK key via `/v1/models` (+ live model list, 15/min rate limit), issue opaque token (`Fernet` in RAM + TTL), revoke |
 | **Datasets** | `POST /api/v1/datasets/generate`, `POST /api/v1/datasets`, `GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `POST /api/v1/datasets/{id}/validate`, `GET /api/v1/datasets/{id}/quality` | Synthetic generation, hardened 12-col CSV upload with safe 10 MB / 10k truncation, SHA-256 tracking, 6-rule validation |
 | **Analytics** | `GET /api/v1/analytics/overview`, `GET /api/v1/analytics/late-rate`, `GET /api/v1/analytics/groups` | Deterministic operational KPIs and group comparisons |
 | **ML** | `POST /api/v1/ml/experiments`, `GET /api/v1/ml/experiments/{id}`, `POST /api/v1/ml/predict` | 7-model training comparison and single-order delay risk inference |
@@ -169,3 +188,5 @@ flowchart LR
 | **ADR-07** | Agent Evaluation | Deterministic 30-Question Benchmark | Evaluates tool selection, `CA-AGENT-02` evidence traceability, limitation recognition, and latency objectively against deterministic ground truth. |
 | **ADR-08** | BYOK Key Protection | Ephemeral `LLMSessionVault` (`Fernet` + Opaque Token + TTL) | Validates keys once via `/v1/models`, encrypts them in RAM under an ephemeral key, clears browser inputs (`clear_on_submit=True`), and rejects raw key persistence. |
 | **ADR-09** | Cloud DB-Free Ops & Upload Defense | `InMemoryStore` FIFO + `inspect_uploaded_csv_bytes` | Runs without pre-seeded DBs while defending against disguised binaries, 12-col payloads, and OOM via safe 10 MB / 10k truncation. |
+| **ADR-10** | Single-Container Render Packaging | `python:3.11-slim` + `libgomp1` + non-root `appuser` + `run_app.py` (PID 1) | Keeps FastAPI private (`127.0.0.1:8000`) and Streamlit public (`0.0.0.0:$PORT`) inside one 512 MB Render Free container with layer caching, clean `SIGTERM`, dual `HEALTHCHECK`, and **430 MB** measured peak RAM. |
+| **ADR-11** | Upstream BYOK Transient Resilience | `_post_json_with_retry` (`503`/`429`/5xx/network) | Absorbs transient demand spikes (`HTTP 503`) and brief rate-limit windows on external providers using 2 linear-backoff retries (`1.5s`/`3.0s`) without compromising key isolation. |

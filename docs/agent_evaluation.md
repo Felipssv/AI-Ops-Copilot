@@ -135,9 +135,10 @@ Todos os testes abaixo foram executados localmente em CPU (**Ollama `qwen2.5:3b`
 
 ---
 
-## 7. Extensão Multi-Provedor na Branch `upload-on-render` (BYOK)
+## 7. Extensão Multi-Provedor BYOK em Produção (Cloud / Render)
 
-Na branch `upload-on-render`, os mesmos resolvedores determinísticos (`Context Resolver`, `Time Resolver`, `QueryFunnel`), projeções (`Result Slicer`), contratos (`CA-AGENT-02`) e trava factual (`_detect_answer_target_mismatch`) passaram a atender também adaptadores **BYOK** em nuvem (`Gemini`, `Claude`, `OpenAI` e `Groq`) via `LLMSessionVault` (validados por **33 testes automatizados** na suíte `pytest`).
+Consolidada na branch `main` e publicada no Render ([`https://ai-ops-copilot-0xpk.onrender.com/`](https://ai-ops-copilot-0xpk.onrender.com/)), a mesma arquitetura determinística (`Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, `CA-AGENT-02` e `_detect_answer_target_mismatch`) atende adaptadores **BYOK** em nuvem (`Gemini`, `Claude`, `OpenAI` e `Groq`) via `LLMSessionVault`, coberta por **35 testes automatizados** (`pytest -v`).
 
-- **Nota de escopo empírico:** os resultados de `100,0% (30/30)` na Seção 6 referem-se à suíte medida localmente em CPU com Ollama `qwen2.5:3b`.
-- **Pendências abertas em BYOK (documentadas em [`docs/render_branch_report.md`](render_branch_report.md)):** ajuste do modelo padrão do Gemini (`gemini-2.5-flash` descontinuado em dez/2026 -> `gemini-flash-latest`), parse direto de `error.message` em erros JSON externos e bateria operacional ao vivo com chaves reais dos 4 provedores.
+- **Descoberta de modelos e padrão Gemini atualizado:** substituição do antigo `gemini-2.5-flash` (descontinuado em dez/2026) por `gemini-flash-latest` e listagem automática via `/v1/models` populando o seletor da sidebar.
+- **Benchmark Cloud ao Vivo (Gemini BYOK — Modo Cloud sem banco):** **100,0% (5/5)** no Teste Rápido após treinamento de ML (`6,14 s` de latência média e `12,55 s` P95).
+- **Resiliência pós-deploy (`HTTP 503`/`429`):** após observar um erro pontual `HTTP 503` (*"This model is currently experiencing high demand"*) na `Q01` durante teste ao vivo no Render (enquanto as outras 4 categorias passaram com `1,83 s` de média), os adaptadores BYOK passaram a contar com `_post_json_with_retry` (até 2 retentativas automáticas com backoff de `1,5s`/`3,0s`) e mensagens orientativas para `503` e `429`. Veja os detalhes completos em [`docs/render_branch_report.md`](render_branch_report.md).

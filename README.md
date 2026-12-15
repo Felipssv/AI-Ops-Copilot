@@ -4,9 +4,11 @@
 
 Aplicação modular de **análise operacional, previsão de risco de atraso com Machine Learning e agente analítico (LLM Local via Ollama ou Cloud BYOK)** para operações de delivery.
 
-> **Branch Atual (`upload-on-render`):** Modo Cloud/Render pronto (persistência opcional em memória com FIFO, upload CSV blindado até **10 MB / 10.000 linhas** com corte seguro e aviso explícito, **BYOK** multi-provedor com **token opaco + criptografia Fernet em RAM + TTL deslizante** e sem `localStorage`).  
-> **Base Consolidada (`main`):** Fases 0 a 5 Concluídas (Dados 12 colunas + Adaptador Kaggle 43,8k pedidos, ML Comparativo com 6 Algoritmos + Baseline, Agente com Structured JSON + Trava de Fidelidade, Benchmark Assíncrono, PostgreSQL, FastAPI e Streamlit).  
-> **Suíte de Testes:** **34 testes automatizados passando** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Benchmark Local (`qwen2.5:3b` CPU):** **100,0% (30/30)** | **Cloud Gemini BYOK (Teste Rápido ao Vivo):** **100,0% (5/5)** (`6,14 s` média)
+> **Aplicação no Ar (Deploy em Produção — Render):** [**https://ai-ops-copilot-0xpk.onrender.com/**](https://ai-ops-copilot-0xpk.onrender.com/)  
+> *(Plano Free: caso a instância esteja hibernada após ~15 min de inatividade, o primeiro acesso leva ~40–60s para despertar. As abas de **Datasets & Qualidade**, **Analytics Operacional** e **Machine Learning** funcionam imediatamente sem banco externo nem API Key; para usar o **Copiloto IA** e o **Benchmark**, conecte sua própria chave **BYOK** na barra lateral.)*
+
+> **Branch Principal Consolidada (`main`):** Fases 0 a 6 Concluídas e em Produção (Dados 12 colunas + Adaptador Kaggle 43,8k pedidos, ML Comparativo com 6 Algoritmos + Baseline, Agente com Structured JSON + Trava de Fidelidade + Retry Automático `503`/`429`, Benchmark Assíncrono, PostgreSQL ou `InMemoryStore` FIFO, BYOK com **token opaco + Fernet em RAM + TTL deslizante** e Docker/Render).  
+> **Suíte de Testes:** **35 testes automatizados passando** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Benchmark Local (`qwen2.5:3b` CPU):** **100,0% (30/30)** (`14,82 s` média) | **Cloud Gemini BYOK (`gemini-flash-latest`):** **100,0% (5/5)** (`6,14 s` média) | **Docker 512 MB:** Pico medido em **430 MB** de RAM durante treino completo de ML.
 
 ---
 
@@ -14,7 +16,7 @@ Aplicação modular de **análise operacional, previsão de risco de atraso com 
 
 O **AI Ops Copilot** é um projeto de engenharia de IA construído sob o princípio de que **modelos probabilísticos (ML e LLMs) devem operar dentro de sistemas de software governados por regras determinísticas, contratos explícitos e validação empírica**.
 
-Principais capacidades desta branch (`upload-on-render`):
+Principais capacidades consolidadas em produção na `main`:
 1. **Engenharia, Segurança e Qualidade de Dados:**
    - Geração reproduzível de datasets sintéticos (`random_seed = 42`), schema oficial de **12 colunas** e **onboarding vazio** em nuvem (sem dados pré-carregados e sem `localStorage`), com modelo CSV para download.
    - **Upload CSV blindado (`inspect_uploaded_csv_bytes`):** barra extensões inválidas, path traversal, MIME não autorizado, bytes nulos, assinaturas binárias/scripts (`MZ`, ELF, ZIP, PDF, HTML, PHP, shebang), cabeçalhos duplicados, *column bombs* (>50 colunas), células >128 chars, HTML/XSS e *formula injection* em **todas as 12 colunas** (incluindo numéricas e `is_late`).
@@ -24,7 +26,7 @@ Principais capacidades desta branch (`upload-on-render`):
    - Artefatos `.joblib` confinados em diretório seguro (`artifacts/models`) e `n_jobs=1` + semáforo em modo cloud para evitar exaustão de CPU/RAM.
 3. **Agente de IA Híbrido (Ollama Local ou Cloud BYOK com Cofre Efêmero):**
    - **Modo Local:** Ollama (`127.0.0.1`) com **Structured JSON Schema** no decodificador e latência otimizada.
-   - **Modo Cloud / BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`):** o usuário cola sua API Key uma única vez no formulário **"Validar e Conectar"**; a API valida a credencial em `/v1/models`, sela a chave em RAM com **Fernet** (`LLMSessionVault`), limpa imediatamente o campo do navegador e devolve apenas um **token opaco aleatório (`X-LLM-Session-Token`)** com **TTL deslizante** (padrão 20 min) e botão **"Desconectar / Revogar Chave"**.
+   - **Modo Cloud / BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`):** o usuário cola sua API Key uma única vez no formulário **"Validar e Conectar"**; a API valida a credencial em `/v1/models` (com descoberta automática dos modelos disponíveis para dropdown), sela a chave em RAM com **Fernet** (`LLMSessionVault`), limpa imediatamente o campo do navegador e devolve apenas um **token opaco aleatório (`X-LLM-Session-Token`)** com **TTL deslizante** (padrão 20 min) e botão **"Desconectar / Revogar Chave"**. Adaptadores externos contam ainda com **retry automático com backoff** para picos transitórios `503`/`429` e timeouts.
    - **Governança do Agente:** catálogo fechado de 4 ferramentas determinísticas (`get_overview`, `compare_groups`, `predict_delay_risk`, `get_model_evaluation`), `Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, autocorreção de protocolo (`CA-AGENT-02`) e **trava determinística de fidelidade factual** ao `answer_target`.
 4. **Persistência Adaptativa e Benchmark Assíncrono:**
    - Usa **PostgreSQL** quando configurado (`POSTGRES_DSN`), ou **`InMemoryStore`** thread-safe com limite FIFO (evicção automática de CSVs e `.joblib` antigos) em ambientes sem banco (como Render Free).
@@ -34,8 +36,8 @@ Principais capacidades desta branch (`upload-on-render`):
 
 ## Documentação de Engenharia e Relatórios
 
-- [**Relatório da Branch `upload-on-render` e Problemas Identificados (`docs/render_branch_report.md`)**](docs/render_branch_report.md)  
-  Histórico consolidado da branch, arquitetura BYOK com token opaco + auto-descoberta de modelos via `/v1/models`, blindagem de upload/API/ML, validação ao vivo com Gemini (**100,0% no teste rápido**) e próximos passos antes do `Dockerfile`.
+- [**Relatório Cloud, Docker & Render (`docs/render_branch_report.md`)**](docs/render_branch_report.md)  
+  Histórico completo da evolução para nuvem (integrada na `main`), arquitetura BYOK com token opaco + descoberta de modelos via `/v1/models`, retry `503`/`429`, blindagem de upload/API/ML, empacotamento Docker (`430 MB` de pico) e deploy ao vivo no Render.
 - [**Especificação de Requisitos e Rastreabilidade (`docs/requirements.md`)**](docs/requirements.md)  
   Escopo do MVP, Regras de Negócio (`RN-01` a `RN-10`), Requisitos Funcionais (`RF-01` a `RF-20`), Requisitos Não Funcionais (`RNF-01` a `RNF-10`), Critérios de Aceite e Backlog.
 - [**Arquitetura de Software e Contratos Técnicos (`docs/architecture.md`)**](docs/architecture.md)  
@@ -60,8 +62,9 @@ Principais capacidades desta branch (`upload-on-render`):
 | **Processamento e ML** | pandas, NumPy, scikit-learn, XGBoost, CatBoost |
 | **Segurança BYOK** | `cryptography` (Fernet em RAM), tokens opacos (`secrets.token_urlsafe`), TTL deslizante |
 | **Persistência** | PostgreSQL (local/produção) **ou** `InMemoryStore` com evicção FIFO (sem banco) |
-| **Provedores de LLM** | Ollama (`localhost` no modo local) + Gemini, Claude, OpenAI e Groq (BYOK) |
-| **Testes Automatizados** | `pytest` (33 testes: unitários, integração e E2E) |
+| **Provedores de LLM** | Ollama (`localhost` no modo local) + Gemini, Claude, OpenAI e Groq (BYOK com retry `503`/`429`) |
+| **Empacotamento & Deploy** | Docker (`python:3.11-slim`, não-root `appuser`, `libgomp1`) · Render Web Service (Free 512 MB) |
+| **Testes Automatizados** | `pytest` (**35 testes**: unitários, integração e E2E) |
 
 ---
 
@@ -108,6 +111,27 @@ flowchart TD
         GEN & VAL & TRAIN & EVal & BENCH --> STORE["PostgreSQL (se POSTGRES_DSN) OU InMemoryStore FIFO"]
     end
 ```
+
+---
+
+## Dockerização e Deploy no Render
+
+Para hospedar a aplicação gratuitamente em um plano com **512 MB de RAM** sem depender de múltiplos serviços pagos, o projeto foi empacotado em uma arquitetura de **contêiner único** gerenciada por [`scripts/run_app.py`](scripts/run_app.py):
+
+- **Processo Supervisor (`scripts/run_app.py`):** roda como **PID 1** (via `CMD ["python", "scripts/run_app.py"]` em forma `exec`), captura `SIGTERM`/`SIGINT` para encerramento limpo e inicia:
+  1. **FastAPI privado (`127.0.0.1:8000`)** — inacessível externamente; atende apenas o dashboard local dentro do mesmo contêiner (`API` aguardada por até 45s antes de subir a UI).
+  2. **Streamlit público (`0.0.0.0:$PORT`)** — única porta exposta ao roteador do Render, respeitando a variável dinâmica `PORT` (`8501` por padrão) e `--server.maxUploadSize 15`.
+- **Decisões de Engenharia no [`Dockerfile`](Dockerfile), [`.dockerignore`](.dockerignore) e [`docker-compose.yml`](docker-compose.yml):**
+  - Imagem base `python:3.11-slim` com instalação mínima de `libgomp1` (biblioteca OpenMP exigida pelo **XGBoost**) e limpeza de cache do `apt`.
+  - **Cache de camadas:** copia `requirements.txt` e executa `pip install --no-cache-dir` **antes** de copiar `src/`, `app/` e `scripts/`, acelerando rebuilds de código.
+  - **Segurança em runtime:** criação de diretório e execução com usuário não-root dedicado (`groupadd --system appgroup` + `useradd --system --gid appgroup appuser`).
+  - **Healthcheck duplo (`HEALTHCHECK`):** verifica tanto `http://127.0.0.1:8000/api/v1/health` quanto `http://127.0.0.1:${PORT}/_stcore/health`.
+  - **Enxugamento de contexto (`.dockerignore`):** exclui `.git/`, `venv/`, `tests/`, `docs/`, `docs-en/`, CSVs locais, `.joblib` e arquivos de cache/IDE.
+  - **Orçamento de memória validado:** testado localmente com `mem_limit: 512m` no `docker-compose.yml`, atingindo **430 MB de pico de RAM** durante o treinamento completo de 6 modelos em 10.000 linhas (~82 MB de folga abaixo do teto de 512 MB do Render Free).
+- **Configuração em Produção no Render (`https://ai-ops-copilot-0xpk.onrender.com/`):**
+  - **Service Type:** Web Service · **Runtime:** Docker · **Branch:** `main` (auto-deploy).
+  - **Health Check Path:** `/_stcore/health`.
+  - **Variáveis padrão no container:** `DEPLOY_MODE=cloud`, `STORAGE_BACKEND=memory`, `LLM_SESSION_TTL_SECONDS=1200`.
 
 ---
 
@@ -178,13 +202,13 @@ docker run -d --name ai-ops-copilot -p 8501:8501 --memory=512m ai-ops-copilot:1.
 ```powershell
 .\venv\Scripts\pytest.exe -v
 ```
-*(**34 testes** rodando sem necessidade de Ollama, PostgreSQL ou chaves externas reais.)*
+*(**35 testes** rodando sem necessidade de Ollama, PostgreSQL ou chaves externas reais.)*
 
 ---
 
 ## Roadmap de Desenvolvimento
 
 - [x] **Fase 0 a 5 (`main`):** Requisitos, Dados (12 colunas + Kaggle), ML (6 algoritmos + baseline), Agente Local (Structured JSON + trava factual -> **100% no benchmark**), PostgreSQL, FastAPI e Streamlit.
-- [x] **Fase 6.1 (`upload-on-render`):** Modo Cloud sem banco (`InMemoryStore` FIFO), onboarding vazio, multi-provedor BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`), cofre efêmero com token opaco Fernet + TTL deslizante, descoberta automática de modelos via `/v1/models` (`gemini-flash-latest` validado ao vivo com **100% / 5-5**), extração limpa de erros JSON, blindagem completa de upload CSV (12 colunas, 10 MB + corte seguro), travas de abas/modelo ausente e hardening de container (`SIGTERM` / `--server.maxUploadSize`).
-- [x] **Fase 6.2 (`upload-on-render` -> `main`):** Criação de `Dockerfile` (`python:3.11-slim`, usuário non-root `appuser`, `libgomp1`, `HEALTHCHECK`), `.dockerignore`, `docker-compose.yml` e validação de pico em **430 MB** dentro do teto de **512 MB** do Render Free durante treino completo de ML.
-- [ ] **Fase 6.3 (Opcional pós-deploy):** Testes ao vivo em `Claude`/`OpenAI`/`Groq` e monitoramento de concorrência em produção.
+- [x] **Fase 6.1 (Cloud & Segurança BYOK -> `main`):** Modo Cloud sem banco (`InMemoryStore` FIFO), onboarding vazio, multi-provedor BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`), cofre efêmero com token opaco Fernet + TTL deslizante, descoberta automática de modelos via `/v1/models` (`gemini-flash-latest` validado ao vivo com **100% / 5-5**), extração limpa de erros JSON, blindagem completa de upload CSV (12 colunas, 10 MB + corte seguro), travas de abas/modelo ausente e hardening de container (`SIGTERM` / `--server.maxUploadSize`).
+- [x] **Fase 6.2 (Docker, Render & Resiliência):** Criação de `Dockerfile` (`python:3.11-slim`, usuário non-root `appuser`, `libgomp1`, `HEALTHCHECK`), `.dockerignore`, `docker-compose.yml`, validação de pico em **430 MB** dentro do teto de **512 MB**, deploy em produção no Render ([`https://ai-ops-copilot-0xpk.onrender.com/`](https://ai-ops-copilot-0xpk.onrender.com/)) e retry automático com backoff para erros transitórios `503`/`429` em provedores BYOK (**35 testes aprovados**).
+- [ ] **Fase 6.3 (Opcional pós-deploy):** Testes operacionais ao vivo com chaves reais de `Claude`, `OpenAI` e `Groq` em produção e monitoramento de concorrência.

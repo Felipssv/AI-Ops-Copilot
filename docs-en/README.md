@@ -4,9 +4,11 @@
 
 A modular application for **operational delivery analytics, leak-free supervised Machine Learning delay-risk prediction, and a grounded analytical AI agent (local LLM via Ollama or cloud BYOK)**.
 
-> **Current Branch (`upload-on-render`):** Cloud/Render-ready mode (optional FIFO in-memory persistence with no database required, hardened CSV upload up to **10 MB / 10,000 rows** with safe truncation and explicit warnings, multi-provider **BYOK** with **opaque session tokens + Fernet RAM encryption + sliding TTL**, zero `localStorage`).  
-> **Consolidated Baseline (`main`):** Phases 0–5 Completed (12-Column Schema + 43.8k Kaggle ETL Adapter, 6-Algorithm + Baseline ML Comparison, Local Ollama Agent with Structured JSON & Factual Fidelity Guard, Async Benchmark Jobs, PostgreSQL, FastAPI, and Streamlit).  
-> **Automated Test Suite:** **34 passing tests** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Local Benchmark (`qwen2.5:3b` CPU):** **100.0% (30/30)** | **Live Cloud Gemini BYOK (Quick Suite):** **100.0% (5/5)** (`6.14 s` avg)
+> **Live Production Deployment (Render):** [**https://ai-ops-copilot-0xpk.onrender.com/**](https://ai-ops-copilot-0xpk.onrender.com/)  
+> *(Free Tier note: if the instance has spun down after ~15 min of inactivity, the first request takes ~40–60s to wake up. **Datasets & Quality**, **Operational Analytics**, and **Machine Learning** tabs work immediately with zero external DB or API key; to run the **AI Copilot** or **Benchmark**, connect your own **BYOK** key in the sidebar.)*
+
+> **Consolidated Production Baseline (`main`):** Phases 0–6 Completed & Live on Render (12-Column Schema + 43.8k Kaggle ETL Adapter, 6-Algorithm + Baseline ML Comparison, Local/BYOK Agent with Structured JSON + Factual Guard + `503`/`429` Auto-Retry, Async Benchmarks, PostgreSQL or FIFO `InMemoryStore`, Ephemeral Fernet BYOK Sessions, and Single-Container Docker Packaging).  
+> **Automated Test Suite:** **35 passing tests** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Local Benchmark (`qwen2.5:3b` CPU):** **100.0% (30/30)** (`14.82 s` avg) | **Live Cloud Gemini BYOK (`gemini-flash-latest`):** **100.0% (5/5)** (`6.14 s` avg) | **Docker 512 MB Peak RAM:** **430 MB** during full ML training.
 
 ---
 
@@ -14,7 +16,7 @@ A modular application for **operational delivery analytics, leak-free supervised
 
 **AI Ops Copilot** is an AI Engineering project built around one core principle: **probabilistic models (ML and LLMs) must operate inside software systems governed by deterministic rules, explicit contracts, and empirical validation**.
 
-Key capabilities on this branch (`upload-on-render`):
+Key production capabilities consolidated on `main`:
 1. **Data Engineering, Security & Quality:**
    - Reproducible synthetic order generator (`random_seed = 42`), official 12-column schema, Kaggle ETL adapter (`43,862` orders), and **empty-state cloud onboarding** (zero pre-seeded data, zero `localStorage`, downloadable 12-column CSV template).
    - **Hardened CSV Upload (`inspect_uploaded_csv_bytes`):** blocks bad extensions, path traversal, disallowed MIME types, null bytes, disguised binary/script signatures (`MZ`, ELF, ZIP, PDF, HTML, PHP, shebang), duplicate headers, column bombs (>50 columns), oversized cells (>128 chars), HTML/XSS payloads, and formula injection across **all 12 columns** (including numeric columns and `is_late`), while stripping extra columns silently.
@@ -24,7 +26,7 @@ Key capabilities on this branch (`upload-on-render`):
    - `.joblib` artifacts confined to `artifacts/models/`, with concurrency semaphores and `n_jobs=1` in cloud mode to prevent CPU/RAM exhaustion.
 3. **Hybrid AI Agent (Local Ollama or Ephemeral Cloud BYOK):**
    - **Local Mode:** Ollama (`127.0.0.1`) with grammar-constrained **Structured JSON Schema** decoding.
-   - **Cloud / BYOK Mode (`Gemini`, `Claude`, `OpenAI`, `Groq`):** users enter their API Key once in **"Validar e Conectar"**; FastAPI verifies the credential against `/v1/models`, seals it in RAM with **Fernet** (`LLMSessionVault`), immediately clears the browser input (`clear_on_submit=True`), and issues a temporary **opaque token (`X-LLM-Session-Token`)** with **sliding TTL** (default 20 min) and explicit revocation.
+   - **Cloud / BYOK Mode (`Gemini`, `Claude`, `OpenAI`, `Groq`):** users enter their API Key once in **"Validar e Conectar"**; FastAPI verifies the credential against `/v1/models` (also auto-discovering allowed models for the sidebar dropdown), seals it in RAM with **Fernet** (`LLMSessionVault`), immediately clears the browser input (`clear_on_submit=True`), and issues a temporary **opaque token (`X-LLM-Session-Token`)** with **sliding TTL** (default 20 min) and explicit revocation. External BYOK adapters include **automatic backoff retry** for transient `503`/`429` upstream spikes and timeouts.
    - **Deterministic Agent Scaffolding:** closed 4-tool allowlist (`get_overview`, `compare_groups`, `predict_delay_risk`, `get_model_evaluation`), `Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, protocol self-correction (`CA-AGENT-02`), and factual fidelity guard against label swaps.
 4. **Adaptive Persistence & Async Evaluation:**
    - Automatically uses **PostgreSQL** when `POSTGRES_DSN` is available, or thread-safe **`InMemoryStore`** with FIFO eviction (deleting old CSVs and `.joblib` files from disk) in DB-free deployments such as Render Free.
@@ -33,18 +35,18 @@ Key capabilities on this branch (`upload-on-render`):
 
 ## Engineering Documentation (`docs-en/`)
 
-- [**`upload-on-render` Branch Report & Open Issues (`docs-en/render_branch_report.md`)**](render_branch_report.md)  
-  Branch architecture, BYOK opaque session vault + live `/models` discovery, upload/API/ML hardening, live Gemini **100.0% (5/5)** validation, and remaining `Dockerfile` steps.
+- [**Cloud, Docker & Render Report (`docs-en/render_branch_report.md`)**](render_branch_report.md)  
+  Full history of cloud/BYOK hardening (merged into `main`), opaque session vault + `/v1/models` discovery, `503`/`429` auto-retry, upload/API/ML security, Docker (`430 MB` peak RAM), and live Render deployment.
 - [**Requirements Specification & Acceptance Criteria (`docs-en/requirements.md`)**](requirements.md)  
   Consolidated scope, Business Rules (`RN-01`–`RN-10`), Functional/Non-Functional Requirements, and Branch DoD.
 - [**Software Architecture & Technical Contracts (`docs-en/architecture.md`)**](architecture.md)  
-  Python Modular Monolith, REST `/api/v1` contracts (including `/llm/session` and `/health`), adaptive persistence, closed 4-tool catalog, and ADRs (`ADR-01`–`ADR-09`).
+  Python Modular Monolith, REST `/api/v1` contracts (including `/llm/session` and `/health`), single-container Docker/Render topology, and ADRs (`ADR-01`–`ADR-11`).
 - [**Data Dictionary & Delay Rules (`docs-en/data_dictionary.md`)**](data_dictionary.md)  
   Formal delay equation, 12-column schema, leakage policy, Level 0 upload security + Level 2 validation rules, and Kaggle ETL adapter.
 - [**ML Experiments & Parameterization (`docs-en/ml_experiments.md`)**](ml_experiments.md)  
   `PR-AUC (Val)` champion selection, 7-model catalog, 10 $t_0$ features, cloud safety (`n_jobs=1`), and Local + BYOK runtime parameters.
 - [**Metrics Catalog & Agent Evaluation (`docs-en/agent_evaluation.md`)**](agent_evaluation.md)  
-  Explicit metrics, 7 dimensions, temporal formats, `Result Slicer`, 11-stage evolution (**60.0% -> 100.0%**), and `upload-on-render` BYOK extension notes.
+  Explicit metrics, 7 dimensions, temporal formats, `Result Slicer`, 11-stage evolution (**60.0% -> 100.0%**), and production BYOK notes.
 
 ---
 
@@ -58,6 +60,24 @@ Key capabilities on this branch (`upload-on-render`):
 | `out_of_scope` | 5 | 5 | **100.0%** | 100.0% | 100.0% | 6,858 ms |
 | `invalid_or_ambiguous` | 5 | 5 | **100.0%** | 100.0% | 100.0% | 8,697 ms |
 | **Overall** | **30** | **30** | **100.0%** | **100.0%** | **100.0%** | **14,816 ms** |
+
+---
+
+## Dockerization & Render Deployment
+
+To host the full stack for free inside a **512 MB RAM** container without paying for separate backend/frontend/DB services, the application uses a **single-container** process topology supervised by [`scripts/run_app.py`](../scripts/run_app.py):
+
+- **Process Supervisor (`scripts/run_app.py`):** runs as **PID 1** via exec-form `CMD ["python", "scripts/run_app.py"]`, traps `SIGTERM`/`SIGINT` for clean container shutdown, and orchestrates:
+  1. **Private FastAPI (`127.0.0.1:8000`)** — bound strictly to loopback inside the container (waited up to 45s until `/api/v1/health` responds).
+  2. **Public Streamlit (`0.0.0.0:$PORT`)** — exposed externally using Render's dynamic `PORT` environment variable (`8501` default) with `--server.maxUploadSize 15`.
+- **Engineering Choices in [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore), and [`docker-compose.yml`](../docker-compose.yml):**
+  - Lean `python:3.11-slim` base image installing only `libgomp1` (OpenMP runtime required by **XGBoost**) with cleaned `apt` lists.
+  - **Layer caching:** `COPY requirements.txt .` + `pip install --no-cache-dir` executes before copying `src/`, `app/`, and `scripts/`.
+  - **Non-root execution:** dedicated `appuser:appgroup` (`groupadd --system appgroup && useradd --system --gid appgroup`).
+  - **Dual `HEALTHCHECK`:** probes both `http://127.0.0.1:8000/api/v1/health` and `http://127.0.0.1:${PORT}/_stcore/health`.
+  - **Verified 512 MB memory budget:** tested locally under `docker-compose.yml` (`mem_limit: 512m`), peaking at **430 MB RAM** during full 6-model ML training on 10,000 rows (~82 MB headroom).
+- **Render Production Service (`https://ai-ops-copilot-0xpk.onrender.com/`):**
+  - **Web Service (Docker runtime)** · **Branch:** `main` · **Health Check Path:** `/_stcore/health` · **Env:** `DEPLOY_MODE=cloud`, `STORAGE_BACKEND=memory`, `LLM_SESSION_TTL_SECONDS=1200`.
 
 ---
 
@@ -99,4 +119,4 @@ docker logs -f ai-ops-copilot
 ```powershell
 .\venv\Scripts\pytest.exe -v
 ```
-*(**34 passing tests** using `MockLLMProvider`, `httpx.MockTransport`, and in-memory stores — no live Ollama, PostgreSQL, or real API keys required.)*
+*(**35 passing tests** using `MockLLMProvider`, `httpx.MockTransport`, and in-memory stores — no live Ollama, PostgreSQL, or real API keys required.)*

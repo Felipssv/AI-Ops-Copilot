@@ -1,9 +1,9 @@
 # AI Ops Copilot — Requirements Specification and Traceability
 
-> **Status:** Consolidated Specification (MVP + Branch `upload-on-render`)  
-> **Version:** 1.1.0 (`upload-on-render`)  
+> **Status:** Consolidated Production Specification (`main` Live on Render)  
+> **Version:** 1.2.0 (`main` — [https://ai-ops-copilot-0xpk.onrender.com/](https://ai-ops-copilot-0xpk.onrender.com/))  
 > **Domain:** Operational Delivery Analytics (Synthetic & External CSV Datasets)  
-> **Execution:** Hybrid — 100% Local by default (`DEPLOY_MODE=local`) or Cloud/Render Mode (`DEPLOY_MODE=cloud`) with ephemeral BYOK & `InMemoryStore`
+> **Execution:** Hybrid — 100% Local by default (`DEPLOY_MODE=local`) or Single-Container Docker / Render (`DEPLOY_MODE=cloud`) with ephemeral BYOK (`Fernet` + `503`/`429` retry) & `InMemoryStore`
 
 ---
 
@@ -21,9 +21,9 @@ Delivery operations continuously generate records covering orders, regions, orde
 4. Interact in natural language with a local AI agent that invokes deterministic analytical tools, returning evidence-backed answers while explicitly separating facts, hypotheses, recommendations, and limitations.
 5. Scientifically evaluate both ML models and agent behavior through reproducible benchmarks.
 
-### 1.2. Consolidated Scope (MVP + Branch `upload-on-render`)
+### 1.2. Consolidated Scope (`main` — Cloud / Docker / Render Production)
 
-| Included (`upload-on-render`) | Out of Scope |
+| Included (`main` Production Release) | Out of Scope |
 |---|---|
 | 100% local execution (`DEPLOY_MODE=local`) **and** DB-optional Cloud demo (`DEPLOY_MODE=cloud`) | Distributed multi-node / Kubernetes orchestration |
 | One active dataset per context (empty-state onboarding in cloud, zero pre-seeded data) | Multi-tenant RBAC or user accounts |
@@ -34,7 +34,8 @@ Delivery operations continuously generate records covering orders, regions, orde
 | Reproducible ML and 30-question Agent benchmarks | Fine-tuning of LLMs |
 | FastAPI backend (`/docs` disabled in cloud) & Streamlit UI (anti-SSRF lock) | React SPA frontend |
 | Adaptive persistence (`PostgreSQL` or FIFO `InMemoryStore` + confined filesystem) | Dedicated vector stores |
-| Sanitized logs, global HTTP 500 handler, and 33 automated tests | Paid external observability suites |
+| Single-container Docker packaging (`python:3.11-slim`, non-root `appuser`, `mem_limit: 512m`) & Render deploy | Multi-node production autoscaling |
+| Sanitized logs, global HTTP 500 handler, BYOK `503`/`429` retry, and **35 automated tests** | Paid external observability suites |
 
 ---
 
@@ -152,11 +153,11 @@ Functional requirements are prioritized as:
 
 ---
 
-## 6. Definition of Done (Branch `upload-on-render`)
+## 6. Definition of Done (`main` Production Release)
 
-The `upload-on-render` branch satisfies all readiness criteria documented in [`README.md`](README.md) and [`render_branch_report.md`](render_branch_report.md) when a reviewer can:
-1. Run `pytest -v` with **33/33 passing tests**.
-2. Boot in `DEPLOY_MODE=cloud` + `STORAGE_BACKEND=memory` with empty-state onboarding and `/docs` returning `404`.
+The consolidated `main` branch (deployed live at [`https://ai-ops-copilot-0xpk.onrender.com/`](https://ai-ops-copilot-0xpk.onrender.com/)) satisfies all readiness criteria documented in [`README.md`](README.md) and [`render_branch_report.md`](render_branch_report.md) when a reviewer can:
+1. Run `pytest -v` with **35/35 passing tests**.
+2. Boot in `DEPLOY_MODE=cloud` + `STORAGE_BACKEND=memory` — locally or via `docker compose up -d --build` under a **512 MB** memory limit (**430 MB** measured peak RAM during full ML training) — with empty-state onboarding and `/docs` returning `404`.
 3. Verify malicious/binary CSV uploads are rejected pre-disk while valid CSVs > 10 MB or 10,000 rows are truncated cleanly with an explicit warning.
-4. Connect a BYOK key into an opaque `X-LLM-Session-Token` (immediate DOM input cleanup, TTL expiration, manual revocation).
-5. Run the full end-to-end flow (validate -> analytics -> ML with `n_jobs=1` -> predict -> agent chat -> benchmark) in both cloud and local modes.
+4. Connect a BYOK key into an opaque `X-LLM-Session-Token` (live `/v1/models` discovery, immediate DOM input cleanup, TTL expiration, `503`/`429` auto-retry, manual revocation).
+5. Run the full end-to-end flow (validate -> analytics -> ML with `n_jobs=1` -> predict -> agent chat -> benchmark) in both live cloud/Render and local Ollama/PostgreSQL modes.

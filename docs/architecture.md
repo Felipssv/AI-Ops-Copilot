@@ -1,9 +1,9 @@
 # AI Ops Copilot — Arquitetura de Software e Contratos Técnicos
 
-> **Status:** Arquitetura Consolidada (Fases 0–5 + Branch `upload-on-render`)  
-> **Versão:** 1.1.0 (`upload-on-render`)  
-> **Estilo Arquitetural:** Monólito Modular em Python  
-> **Stack Principal:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · XGBoost · CatBoost · PostgreSQL / `InMemoryStore` · Ollama / BYOK (`Fernet`) · pytest
+> **Status:** Arquitetura Consolidada e em Produção (Fases 0–6 — `main` @ Render)  
+> **Versão:** 1.2.0 (`main` — [Live no Render](https://ai-ops-copilot-0xpk.onrender.com/))  
+> **Estilo Arquitetural:** Monólito Modular em Python (Contêiner Único Docker em Produção)  
+> **Stack Principal:** Python · FastAPI · Streamlit · Pydantic · pandas · scikit-learn · XGBoost · CatBoost · PostgreSQL / `InMemoryStore` · Ollama / BYOK (`Fernet` + Retry `503`/`429`) · Docker · Render · pytest
 
 ---
 
@@ -15,7 +15,7 @@ O **AI Ops Copilot** adota uma arquitetura de **Monólito Modular em Python**, e
 1. **IA como Componente Controlado:** O LLM (Ollama local ou provedor BYOK escolhido pelo usuário) atua exclusivamente como interpretador de intenção, seletor de ferramentas permitidas e sintetizador de respostas fundamentadas. Cálculos, agregações e predições são executados deterministicamente pelo backend.
 2. **Fronteiras Explícitas e Desacopladas:** Um único repositório e processo de backend, porém internamente particionado em camadas com contratos tipados via **Pydantic**, evitando acoplamento entre interface visual, regras de negócio, modelos de ML e provedor de LLM.
 3. **Treinamento Separado da Inferência:** O treinamento de modelos (`ml.training`) produz artefatos versionados (`ModelArtifact`) confinados em `artifacts/models/`, com semáforo de concorrência e `n_jobs=1` em modo cloud. A inferência (`ml.inference`) carrega artefatos do cache/disco apenas para predições rápidas.
-4. **Local-First por Padrão com Modo Cloud BYOK Isolado:** No modo padrão (`DEPLOY_MODE=local`), toda a pilha (API, PostgreSQL e Ollama) executa em `localhost`. No modo nuvem (`DEPLOY_MODE=cloud`, branch `upload-on-render`), a persistência funciona opcionalmente sem banco via `InMemoryStore` FIFO, sem dados pré-carregados, sem `localStorage` e com chaves BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`) seladas em RAM por `LLMSessionVault` (`Fernet` + token opaco + TTL deslizante).
+4. **Local-First por Padrão com Modo Cloud BYOK Isolado:** No modo padrão (`DEPLOY_MODE=local`), toda a pilha (API, PostgreSQL e Ollama) executa em `localhost`. No modo nuvem (`DEPLOY_MODE=cloud`, em produção no Render), a persistência funciona opcionalmente sem banco via `InMemoryStore` FIFO, sem dados pré-carregados, sem `localStorage` e com chaves BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`) seladas em RAM por `LLMSessionVault` (`Fernet` + token opaco + TTL deslizante).
 5. **Reprodutibilidade Científica:** Sementes aleatórias (`random_seed`), hashes SHA-256 de datasets, configurações de treino e versões de modelos são registrados para permitir auditoria e repetição exata de experimentos.
 
 ---
@@ -128,6 +128,24 @@ flowchart LR
     D6 -.->|"Artefato Imutável Versionado"| I3
 ```
 
+### 2.4. Topologia de Container Docker e Deploy no Render (Contêiner Único)
+
+Para viabilizar hospedagem pública no **Render Free (512 MB RAM)** sem custos de múltiplos serviços nem exposição direta do backend, [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore), [`docker-compose.yml`](../docker-compose.yml) e [`scripts/run_app.py`](../scripts/run_app.py) estruturam um único contêiner seguro (`python:3.11-slim`, usuário não-root `appuser:appgroup`, pico medido em **430 MB** de RAM durante treino completo de ML):
+
+```mermaid
+flowchart TD
+    EXT["Navegador / Roteador HTTPS Render"] -->|"Porta dinâmica PORT -> /_stcore/health e UI"| PUB["Streamlit Public UI (0.0.0.0:PORT)"]
+    subgraph CONT["Contêiner Docker Único (python:3.11-slim · user appuser · 512 MB cap)"]
+        SUP["scripts/run_app.py (PID 1 · SIGTERM trap)"] -->|"Sobe e monitora (45s startup wait)"| API["FastAPI Privado (127.0.0.1:8000 /api/v1)"]
+        SUP -->|"Inicia após API healthy (--server.maxUploadSize 15)"| PUB
+        PUB -->|"HTTP loopback + X-LLM-Session-Token"| API
+        API -->|"RAM cifrada (Fernet)"| VAULT["LLMSessionVault (TTL deslizante)"]
+        API -->|"Evicção FIFO"| MEM["InMemoryStore + Disco Confinado (artifacts/models)"]
+        HC["Docker HEALTHCHECK (30s)"] -->|"Probes locais"| API & PUB
+    end
+    API -->|"HTTPS BYOK + Retry 503/429"| EXTLLM["Gemini / Claude / OpenAI / Groq"]
+```
+
 ---
 
 ## 3. Estrutura do Repositório e Camadas
@@ -213,10 +231,17 @@ ai-ops-copilot/
 │   ├── architecture.md
 │   ├── data_dictionary.md
 │   ├── ml_experiments.md
-│   └── agent_evaluation.md
+│   ├── agent_evaluation.md
+│   └── render_branch_report.md
 │
+├── docs-en/
 ├── scripts/
+│   └── run_app.py
+├── Dockerfile
+├── .dockerignore
+├── docker-compose.yml
 ├── pyproject.toml
+├── requirements.txt
 ├── .env.example
 ├── .gitignore
 └── README.md
@@ -253,7 +278,7 @@ flowchart TD
 ```
 
 - **Modo Local (`DEPLOY_MODE=local`):** usa `OllamaAdapter` apontando estritamente para `localhost`/`127.0.0.1` com **Structured JSON Schema** no decodificador (`qwen2.5:3b` ou similar).
-- **Modo Cloud / BYOK (`DEPLOY_MODE=cloud`):** bloqueia `ollama` no servidor e exige um provedor externo autorizado (`gemini`, `claude`, `openai`, `groq`). Em `POST /api/v1/llm/session`, a chave é validada contra `/v1/models`, cifrada com `Fernet` em RAM e associada a um token opaco (`X-LLM-Session-Token`) com TTL deslizante (padrão `1200s`), permitindo limpar o input do navegador imediatamente.
+- **Modo Cloud / BYOK (`DEPLOY_MODE=cloud`):** bloqueia `ollama` no servidor e exige um provedor externo autorizado (`gemini`, `claude`, `openai`, `groq`). Em `POST /api/v1/llm/session` (protegido por *rate limit* de 15 req/min/IP em nuvem), a chave é validada contra `/v1/models` — retornando também `available_models` para seleção dinâmica na UI —, cifrada com `Fernet` em RAM e associada a um token opaco (`X-LLM-Session-Token`) com TTL deslizante (padrão `1200s`), permitindo limpar o input do navegador imediatamente. As chamadas aos provedores externos contam com `_post_json_with_retry` (até 2 retentativas com backoff linear `1.5s` / `3.0s`) para absorver picos transitórios `429`/`500`/`502`/`503`/`504` e timeouts de rede.
 
 ### 4.2. Catálogo Fechado de Ferramentas do Agente
 
@@ -399,8 +424,8 @@ Todas as rotas utilizam prefixo `/api/v1`, comunicação JSON e validação auto
 
 | Método | Endpoint | Responsabilidade |
 |---|---|---|
-| `GET` | `/api/v1/health` | Status da API, `deploy_mode`, `storage_backend` e limites de upload (`max_upload_mb`, `max_upload_rows`) |
-| `POST` | `/api/v1/llm/session` | Validar API Key BYOK no provedor escolhido e emitir token opaco (`LLMSessionVault`) |
+| `GET` | `/api/v1/health` | Status da API, `deploy_mode`, `storage_backend`, `has_active_model` e limites de upload (`max_upload_mb`, `max_upload_rows`) |
+| `POST` | `/api/v1/llm/session` | Validar API Key BYOK via `/v1/models` (+ lista de modelos), rate limit 15/min e token opaco (`LLMSessionVault`) |
 | `GET` | `/api/v1/llm/session` | Consultar status e tempo restante da sessão via `X-LLM-Session-Token` |
 | `DELETE` | `/api/v1/llm/session` | Revogar e apagar imediatamente a sessão da RAM |
 | `POST` | `/api/v1/agent/chat` | Enviar pergunta em linguagem natural ao agente (máx. 2000 chars, janela de histórico limitada) |
@@ -591,4 +616,6 @@ erDiagram
 | **ADR-07** | Estratégia de Avaliação do Agente | Benchmark Determinístico Próprio (30 perguntas) | Em vez de usar um LLM para julgar outro LLM sem controle, compara-se a resposta do agente diretamente contra gabaritos calculados pelas funções determinísticas do sistema. |
 | **ADR-08** | Segurança BYOK sem `localStorage` | Cofre Efêmero em RAM (`LLMSessionVault` + Fernet + Token Opaco) | Valida a API Key uma única vez via `/v1/models`, cifra a chave em memória com chave `Fernet` efêmera do processo, limpa o campo do navegador (`clear_on_submit=True`) e usa token opaco temporário com TTL deslizante. |
 | **ADR-09** | Persistência Sem Banco e Upload Seguro em Cloud | `InMemoryStore` FIFO + `inspect_uploaded_csv_bytes` | Permite subir a aplicação em containers sem banco pré-populado, blindando uploads nas 12 colunas oficiais e aplicando corte seguro automático (10 MB / 10.000 linhas) para evitar *OOM* em hosts gratuitos. |
+| **ADR-10** | Empacotamento em Contêiner Único para Render Free | `python:3.11-slim` + `libgomp1` + não-root `appuser` + `run_app.py` (PID 1) | Evita custos de múltiplos serviços mantendo FastAPI privado em `127.0.0.1:8000`, Streamlit público em `0.0.0.0:$PORT`, cache de camadas no `Dockerfile`, `SIGTERM` limpo, `HEALTHCHECK` duplo e pico validado de **430 MB** abaixo do limite de **512 MB**. |
+| **ADR-11** | Resiliência contra Instabilidade Upstream em BYOK | `_post_json_with_retry` (`503`/`429`/5xx/rede) | Absorve picos transitórios de demanda (`HTTP 503`) e throttling momentâneo em APIs gratuitas/pagas com 2 retentativas automáticas (`1.5s`/`3.0s`) sem sacrificar segurança nem rastreabilidade. |
 

@@ -1,9 +1,9 @@
-# `upload-on-render` Branch Report — Cloud Readiness, BYOK Security & Identified Issues
+# Cloud, Docker & Render Deployment Report (Merged `upload-on-render` -> `main`)
 
-> **Branch:** `upload-on-render` (branched from `main` @ `75355ab`)  
-> **Test Suite:** **34 passed** (`pytest -v`) and clean `py_compile`  
-> **Live Cloud Validation (DB-Free + Gemini BYOK Quick Suite):** **100.0% (5/5)** | Avg Latency: **6.14 s** | P95: **12.55 s**  
-> **Intentionally deferred:** `Dockerfile` and Render deployment (pending a Docker/WSL-enabled host).
+> **Status:** **Merged into `main` (`3f56ef6`) & Deployed Live on Render** — [**https://ai-ops-copilot-0xpk.onrender.com/**](https://ai-ops-copilot-0xpk.onrender.com/)  
+> **Test Suite:** **35 passed** (`pytest -v`) and clean `py_compile`  
+> **Docker RAM Budget (512 MB cap):** Measured peak of **430 MB** during full 6-model ML training on 10,000 rows  
+> **Live Cloud Validation (DB-Free + Gemini BYOK Quick Suite):** **100.0% (5/5)** (`6.14 s` avg | `12.55 s` P95) + post-deploy `HTTP 503`/`429` transient backoff retry.
 
 ---
 
@@ -18,7 +18,7 @@ Prepare **AI Ops Copilot** — originally built for 100% local execution with Po
 
 ---
 
-## 2. Commit History (`main..3bfc352`)
+## 2. Full Commit History (`75355ab` -> Production `main`)
 
 | Order | Commit | Scope | Summary |
 |---:|---|---|---|
@@ -35,6 +35,15 @@ Prepare **AI Ops Copilot** — originally built for 100% local execution with Po
 | 11 | `b2e9003` | `data` | Hardened all 12 CSV columns and added safe newline/row upload truncation |
 | 12 | `03980e2` | `api` | Exposed `/api/v1/llm/session`, raised cloud upload cap to 10 MB with truncation + E2E tests |
 | 13 | `3bfc352` | `dashboard` | Replaced session-stored raw keys with opaque tokens (`clear_on_submit=True`) and preserved alerts |
+| 14 | `943123e` | `api` | Moved `OrderedDict` annotations off `app.state` attributes (Pylance fix) |
+| 15 | `d5cc1f8` | `deps` | Declared `python-dotenv`, `xgboost`, `catboost`, and `psycopg[binary]` dependencies |
+| 16 | `5e38791` | `agent` | Switched Gemini default to `gemini-flash-latest`, parsed JSON `error.message`, added `/v1/models` discovery |
+| 17 | `7de24fc` | `api` | Added `get_store()` lock, `_experiments` eviction, sync benchmark semaphore, 15/min `/llm/session` rate limit, and `has_active_model` in `/health` |
+| 18 | `648ef85` | `dashboard` | Added live model selector dropdown, tab/missing-model guards, and `SIGTERM`/`maxUploadSize` in `run_app.py` |
+| 19 | `ae5e6de` | `docker` | Added production `Dockerfile` (`python:3.11-slim`, `libgomp1`, non-root `appuser`, `HEALTHCHECK`), `.dockerignore`, and `docker-compose.yml` (`mem_limit: 512m`) |
+| 20 | `fb82970` | `docs` | Documented Docker execution and Render deployment steps |
+| 21 | `3f56ef6` | `merge` | Merged `upload-on-render` cleanly into `main` (`--no-ff`) for Render deployment |
+| 22 | `fd393ad` | `agent` | Added `_post_json_with_retry` (`503`/`429`/5xx/network with `1.5s`/`3.0s` backoff) after transient live Render `HTTP 503` |
 
 ---
 
@@ -55,6 +64,11 @@ Prepare **AI Ops Copilot** — originally built for 100% local execution with Po
   - Cell-level checks across **all 12 columns**: `<= 128` chars/cell, `<script`/`javascript:`/HTML rejection, formula prefixes blocked in text fields, numeric parsing in numeric columns, and allowed boolean tokens in `is_late`. Extra columns (in any position) are silently dropped via `usecols` and never written to disk.
   - In cloud mode, uploads up to **10 MB** / **10,000 rows** are bounded during streaming and truncated cleanly at the last complete `\n` with an explicit API/UI `warning`.
 
+### 3.3. Single-Container Docker Packaging & Live Render Deployment
+- **Hardened slim image ([`Dockerfile`](../Dockerfile)):** based on `python:3.11-slim`, installs minimal `libgomp1` (OpenMP required by XGBoost), caches `pip install` layers before copying app code, creates a dedicated non-root system user (`groupadd --system appgroup && useradd --system --gid appgroup --create-home appuser`), uses exec-form `CMD ["python", "scripts/run_app.py"]` so PID 1 traps `SIGTERM`, and sets a dual `HEALTHCHECK` (`/api/v1/health` on `8000` + `/_stcore/health` on `$PORT`).
+- **Context slimming ([`.dockerignore`](../.dockerignore)) & 512 MB profiling ([`docker-compose.yml`](../docker-compose.yml)):** excludes `.git/`, `venv/`, `tests/`, `docs/`, local CSVs, and `.joblib` artifacts; locally verified under `mem_limit: 512m` with a measured **430 MB peak RAM** during full 6-model ML training on 10,000 rows (~82 MB headroom).
+- **Live Render Web Service (`https://ai-ops-copilot-0xpk.onrender.com/`):** single-container Docker Web Service on `main` (`Health Check Path: /_stcore/health`, `DEPLOY_MODE=cloud`, `STORAGE_BACKEND=memory`, `LLM_SESSION_TTL_SECONDS=1200`), keeping FastAPI private on `127.0.0.1:8000` and Streamlit public on `0.0.0.0:$PORT`.
+
 ---
 
 ## 4. Issues Identified So Far
@@ -73,13 +87,13 @@ Prepare **AI Ops Copilot** — originally built for 100% local execution with Po
 | 8 | Pylance `reportInvalidTypeForm` in `api/main.py` | Inline `OrderedDict[...]` type annotations on `app.state.*` attributes | Moved to typed local variables (`943123e`) |
 | 9 | Gemini HTTP 404, truncated upstream errors, and static model input | `gemini-2.5-flash` deprecated Dec 1, 2026; httpx URL boilerplate cut off `error.message` | Switched default to `gemini-flash-latest`, added dict/list JSON `error.message` parser, live `/v1/models` discovery, and sidebar model dropdown — live-verified **100% (5/5)** with Gemini |
 | 10 | Tabs & benchmark fired errors without validated dataset or active ML model | `Analytics` called `/overview` immediately; Benchmark `Q15` failed silently until training | Added `is_selected_validated` guards on all 4 tabs + `/health` `has_active_model` flag with warnings in ML & Benchmark |
-| 11 | `get_store` race, `_experiments` growth, sync benchmark semaphore, rate limit & Render lifecycle | Missing `Lock`, unbounded `_experiments`, unsynchronized sync benchmark, missing rate limit, missing `python-dotenv` dep, missing `SIGTERM`/`maxUploadSize` in `run_app.py`, deprecated `use_container_width` | All fixed and verified across **34 passing tests** |
+| 11 | `get_store` race, `_experiments` growth, sync benchmark semaphore, rate limit & Render lifecycle | Missing `Lock`, unbounded `_experiments`, unsynchronized sync benchmark, missing rate limit, missing `python-dotenv` dep, missing `SIGTERM`/`maxUploadSize` in `run_app.py`, deprecated `use_container_width` | All fixed and verified in `pytest -v` (`7de24fc`, `648ef85`, `d5cc1f8`) |
+| 12 | Live Render Gemini `HTTP 503` transient overload | Temporary demand spike on Gemini's public API caused `Q01` to fail once during live Render verification (4 other categories passed at `1.83 s` avg) | Added `_post_json_with_retry` (up to 2 automatic retries with `1.5s`/`3.0s` linear backoff) + clear `503`/`429` messages in `OpenAICompatibleAdapter` and `AnthropicAdapter` (**35 passed**) |
 
-### 4.B. Remaining Items Before Render Deployment
+### 4.B. Optional Post-Deploy Checks & Free-Tier Trade-offs
 
-1. **Live operational smoke test on `Claude`, `OpenAI`, and `Groq` (Medium Priority)**
-   - End-to-end DB-free cloud flow + 10k CSV truncation + Copilot + ML + Quick Benchmark (**100% / 5-5**) is live-verified on **Google Gemini**; live checks on `Claude`, `OpenAI`, and `Groq` remain optional before launch.
-2. **`Dockerfile` / `.dockerignore` + 512 MB Render Free RAM profiling (High Priority for Deploy)**
-   - Create `Dockerfile` (Python 3.11-slim exposing `$PORT` running `python scripts/run_app.py`) and `.dockerignore` on a Docker-enabled host, and monitor peak RAM across FastAPI + Streamlit + 6 ML models on 10,000 rows.
-3. **Known free-tier container trade-offs**
-   - Single-process `InMemoryStore` clears datasets/models/sessions on container restart/hibernation and shares in-memory datasets per demo instance (BYOK keys remain strictly isolated per opaque session token).
+1. **Optional live smoke test on `Claude`, `OpenAI`, and `Groq`**
+   - The full DB-free cloud flow + 10k CSV truncation + Copilot + ML + Quick Benchmark (**100% / 5-5**) is live-verified on **Google Gemini** and deployed publicly on Render; live checks against `Claude`, `OpenAI`, and `Groq` with real keys remain optional (endpoints are test-covered via `httpx.MockTransport`).
+2. **Known Render Free (512 MB) container trade-offs**
+   - **Cold starts:** after ~15 minutes of inactivity, Render spins the container down (~40–60s wake-up on the next request).
+   - **Ephemeral single-process state:** `InMemoryStore` clears datasets, trained models, and BYOK sessions on restart or sleep; BYOK credentials remain encrypted in RAM and strictly isolated per visitor via opaque `X-LLM-Session-Token`.

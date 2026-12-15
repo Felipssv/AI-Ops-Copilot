@@ -62,8 +62,8 @@ Na Aba 3 do Dashboard Streamlit (`app/dashboard.py`):
 
 ## 5. Parâmetros do Agente (Ollama Local e Cloud BYOK)
 
-Diferente dos modelos de ML tabular, os LLMs atuam com pesos congelados durante o uso. Na branch `upload-on-render`, o agente suporta dois modos sob o mesmo contrato `LLMProvider`:
+Diferente dos modelos de ML tabular, os LLMs atuam com pesos congelados durante o uso. Na versão consolidada em produção (`main`), o agente suporta dois modos sob o mesmo contrato `LLMProvider`:
 - **Modo Local (`OllamaAdapter` com `qwen2.5:3b`):** usa `temperature = 0.0`, `num_ctx = 4096`, `keep_alive = "30m"`, HTTP Keep-Alive (`httpx.Client`) e decodificação restrita por **Structured JSON Schema** (`format`).
-- **Modo Cloud / BYOK (`OpenAICompatibleAdapter` para `Gemini`, `OpenAI`, `Groq` e `AnthropicAdapter` para `Claude`):** chaves validadas previamente em `/v1/models` e seladas no cofre efêmero `LLMSessionVault` (`Fernet` em RAM + token opaco + TTL deslizante de `1200s`), com normalização de JSON envelopado e fusão de mensagens consecutivas do mesmo papel.
+- **Modo Cloud / BYOK (`OpenAICompatibleAdapter` para `Gemini`, `OpenAI`, `Groq` e `AnthropicAdapter` para `Claude`):** chaves validadas previamente em `/v1/models` (com descoberta dinâmica de modelos disponíveis para dropdown), seladas no cofre efêmero `LLMSessionVault` (`Fernet` em RAM + token opaco + TTL deslizante de `1200s`), com normalização de JSON envelopado, fusão de mensagens consecutivas do mesmo papel e **retry automático (`_post_json_with_retry`, backoff `1.5s`/`3.0s`)** contra picos `503`/`429`/5xx e timeouts.
 - **Governança compartilhada em ambos os modos:** janela deslizante (`max_history_messages = 6`), `Context Resolver`, `Time Resolver`, `QueryFunnel` (`SELECT` + `WHERE` + `GROUP BY`) e `Result Slicer` determinísticos antes e depois da chamada ao LLM.
 - **Verificação de melhoria:** toda alteração no agente deve ser medida quantitativamente na Aba 5 (**Benchmark de 30 Perguntas**) comparando `pass_rate`, seleção de ferramenta, rastreabilidade de evidências e latência `p95_duration_ms`.
