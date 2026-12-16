@@ -283,6 +283,49 @@ with st.sidebar:
         selected_ds_meta and selected_ds_meta.get("validation_status") == "validated"
     )
 
+    if not is_cloud_api:
+        st.divider()
+        with st.expander("Telemetria & Concorrência", expanded=False):
+            if st.button("Consultar telemetria", key="refresh_runtime_metrics", width="stretch"):
+                snapshot = _request("GET", api_url, "/metrics/runtime", timeout=5.0)
+                if isinstance(snapshot, dict):
+                    st.session_state["runtime_metrics_snapshot"] = snapshot
+
+            rt = st.session_state.get("runtime_metrics_snapshot")
+            if isinstance(rt, dict):
+                mem = rt.get("memory", {})
+                conc = rt.get("concurrency", {})
+                traffic = rt.get("traffic", {})
+                lat = rt.get("latency_ms", {})
+                res = rt.get("resources", {})
+                rejections = traffic.get("rejection_reasons", {})
+                total_429 = int(traffic.get("status_counts", {}).get("429", 0))
+
+                limit_mb = mem.get("limit_mb")
+                rss_line = f"{mem.get('rss_mb', 0.0):.1f} MB (pico {mem.get('peak_rss_mb', 0.0):.1f} MB)"
+                if limit_mb:
+                    rss_line += f" · {mem.get('utilization_pct', 0.0):.1f}% de {int(limit_mb)} MB"
+
+                st.caption(f"RAM: {rss_line}")
+                st.caption(
+                    f"Concorrência: em voo {conc.get('in_flight_requests', 0)} "
+                    f"(máx {conc.get('max_in_flight_requests', 0)}) | "
+                    f"Treino {'ocupado' if conc.get('train_busy') else 'livre'} | "
+                    f"Benchmark {'ocupado' if conc.get('benchmark_busy') else 'livre'}"
+                )
+                st.caption(
+                    f"Recursos: sessões BYOK {res.get('active_byok_sessions', 0)} | "
+                    f"datasets {res.get('datasets_in_store', 0)} | modelos {res.get('models_in_store', 0)}"
+                )
+                st.caption(
+                    f"Resiliência: latência P95 {lat.get('p95', 0.0):.1f} ms | "
+                    f"429 {total_429} (treino {rejections.get('train_busy', 0)}, "
+                    f"bench {rejections.get('benchmark_busy', 0)}, rate {rejections.get('session_rate_limited', 0)}) | "
+                    f"retries BYOK {traffic.get('llm_transient_retries', 0)}"
+                )
+            else:
+                st.caption("Clique acima para consultar RAM, semáforos, latência P95 e rejeições 429 sob demanda.")
+
 tab_data, tab_analytics, tab_ml, tab_agent, tab_bench = st.tabs(
     [
         "1. Datasets & Qualidade",
