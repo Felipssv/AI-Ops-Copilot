@@ -165,7 +165,7 @@ flowchart TD
 
 | Domain | Method & Endpoint | Responsibility |
 |---|---|---|
-| **Health** | `GET /api/v1/health` | API status, `deploy_mode`, `storage_backend`, `has_active_model`, and upload limits (`max_upload_mb`, `max_upload_rows`) |
+| **Health & Telemetry** | `GET /api/v1/health`, `GET /api/v1/metrics/runtime` | API status, `deploy_mode`, `has_active_model` (local adds RSS/in-flight); `/metrics/runtime` is `404` fail-closed in cloud unless `ADMIN_METRICS_TOKEN` is configured via `X-Admin-Token` |
 | **BYOK Session** | `POST/GET/DELETE /api/v1/llm/session` | Validate BYOK key via `/v1/models` (+ live model list, 15/min rate limit), issue opaque token (`Fernet` in RAM + TTL), revoke |
 | **Datasets** | `POST /api/v1/datasets/generate`, `POST /api/v1/datasets`, `GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `POST /api/v1/datasets/{id}/validate`, `GET /api/v1/datasets/{id}/quality` | Synthetic generation, hardened 12-col CSV upload with safe 10 MB / 10k truncation, SHA-256 tracking, 6-rule validation |
 | **Analytics** | `GET /api/v1/analytics/overview`, `GET /api/v1/analytics/late-rate`, `GET /api/v1/analytics/groups` | Deterministic operational KPIs and group comparisons |
@@ -190,3 +190,4 @@ flowchart TD
 | **ADR-09** | Cloud DB-Free Ops & Upload Defense | `InMemoryStore` FIFO + `inspect_uploaded_csv_bytes` | Runs without pre-seeded DBs while defending against disguised binaries, 12-col payloads, and OOM via safe 10 MB / 10k truncation. |
 | **ADR-10** | Single-Container Render Packaging | `python:3.11-slim` + `libgomp1` + non-root `appuser` + `run_app.py` (PID 1) | Keeps FastAPI private (`127.0.0.1:8000`) and Streamlit public (`0.0.0.0:$PORT`) inside one 512 MB Render Free container with layer caching, clean `SIGTERM`, dual `HEALTHCHECK`, and **430 MB** measured peak RAM. |
 | **ADR-11** | Upstream BYOK Transient Resilience | `_post_json_with_retry` (`503`/`429`/5xx/network) | Absorbs transient demand spikes (`HTTP 503`) and brief rate-limit windows on external providers using 2 linear-backoff retries (`1.5s`/`3.0s`) without compromising key isolation. |
+| **ADR-12** | Private Production Concurrency Observability | `observability/` (JSON `http_request` + `runtime_summary` to `stdout`, fail-closed `/metrics/runtime`) | Streams concurrency/RSS summaries to Render Dashboard Logs while hiding server telemetry from public cloud visitors (`404` without `ADMIN_METRICS_TOKEN`, sidebar expander local-only). |

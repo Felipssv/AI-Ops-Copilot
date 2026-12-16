@@ -236,7 +236,8 @@ ai-ops-copilot/
 │
 ├── docs-en/
 ├── scripts/
-│   └── run_app.py
+│   ├── run_app.py
+│   └── test_concurrency.py
 ├── Dockerfile
 ├── .dockerignore
 ├── docker-compose.yml
@@ -424,7 +425,8 @@ Todas as rotas utilizam prefixo `/api/v1`, comunicação JSON e validação auto
 
 | Método | Endpoint | Responsabilidade |
 |---|---|---|
-| `GET` | `/api/v1/health` | Status da API, `deploy_mode`, `storage_backend`, `has_active_model` e limites de upload (`max_upload_mb`, `max_upload_rows`) |
+| `GET` | `/api/v1/health` | Status da API, `deploy_mode`, `storage_backend`, `has_active_model` e limites de upload (inclui `rss_mb` e `in_flight_requests` apenas em `DEPLOY_MODE=local`) |
+| `GET` | `/api/v1/metrics/runtime` | Telemetria de runtime (em cloud: `404` por padrão ou protegido por `X-Admin-Token` se `ADMIN_METRICS_TOKEN` estiver configurado) |
 | `POST` | `/api/v1/llm/session` | Validar API Key BYOK via `/v1/models` (+ lista de modelos), rate limit 15/min e token opaco (`LLMSessionVault`) |
 | `GET` | `/api/v1/llm/session` | Consultar status e tempo restante da sessão via `X-LLM-Session-Token` |
 | `DELETE` | `/api/v1/llm/session` | Revogar e apagar imediatamente a sessão da RAM |
@@ -618,4 +620,5 @@ erDiagram
 | **ADR-09** | Persistência Sem Banco e Upload Seguro em Cloud | `InMemoryStore` FIFO + `inspect_uploaded_csv_bytes` | Permite subir a aplicação em containers sem banco pré-populado, blindando uploads nas 12 colunas oficiais e aplicando corte seguro automático (10 MB / 10.000 linhas) para evitar *OOM* em hosts gratuitos. |
 | **ADR-10** | Empacotamento em Contêiner Único para Render Free | `python:3.11-slim` + `libgomp1` + não-root `appuser` + `run_app.py` (PID 1) | Evita custos de múltiplos serviços mantendo FastAPI privado em `127.0.0.1:8000`, Streamlit público em `0.0.0.0:$PORT`, cache de camadas no `Dockerfile`, `SIGTERM` limpo, `HEALTHCHECK` duplo e pico validado de **430 MB** abaixo do limite de **512 MB**. |
 | **ADR-11** | Resiliência contra Instabilidade Upstream em BYOK | `_post_json_with_retry` (`503`/`429`/5xx/rede) | Absorve picos transitórios de demanda (`HTTP 503`) e throttling momentâneo em APIs gratuitas/pagas com 2 retentativas automáticas (`1.5s`/`3.0s`) sem sacrificar segurança nem rastreabilidade. |
+| **ADR-12** | Observabilidade de Concorrência Privada para Produção | `observability/` (JSON `http_request` + `runtime_summary` em `stdout`, `/metrics/runtime` *fail-closed* em cloud) | Emite telemetria rica para a aba privada de Logs do Render sem expor consumo de RAM ou contadores `429` a visitantes públicos na nuvem (`404` sem `ADMIN_METRICS_TOKEN`, expander apenas em modo local). |
 

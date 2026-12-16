@@ -8,7 +8,7 @@ A modular application for **operational delivery analytics, leak-free supervised
 > *(Free Tier note: if the instance has spun down after ~15 min of inactivity, the first request takes ~40–60s to wake up. **Datasets & Quality**, **Operational Analytics**, and **Machine Learning** tabs work immediately with zero external DB or API key; to run the **AI Copilot** or **Benchmark**, connect your own **BYOK** key in the sidebar.)*
 
 > **Consolidated Production Baseline (`main`):** Phases 0–6 Completed & Live on Render (12-Column Schema + 43.8k Kaggle ETL Adapter, 6-Algorithm + Baseline ML Comparison, Local/BYOK Agent with Structured JSON + Factual Guard + `503`/`429` Auto-Retry, Async Benchmarks, PostgreSQL or FIFO `InMemoryStore`, Ephemeral Fernet BYOK Sessions, and Single-Container Docker Packaging).  
-> **Automated Test Suite:** **35 passing tests** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Local Benchmark (`qwen2.5:3b` CPU):** **100.0% (30/30)** (`14.82 s` avg) | **Live Cloud Gemini BYOK (`gemini-flash-latest`):** **100.0% (5/5)** (`6.14 s` avg) | **Docker 512 MB Peak RAM:** **430 MB** during full ML training.
+> **Automated Test Suite:** **41 passing tests** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Local Benchmark (`qwen2.5:3b` CPU):** **100.0% (30/30)** (`14.82 s` avg) | **Live Cloud Gemini BYOK (`gemini-flash-latest`):** **100.0% (5/5)** (`6.14 s` avg) | **Docker 512 MB Peak RAM:** **430 MB** during full ML training.
 
 ---
 
@@ -28,8 +28,9 @@ Key production capabilities consolidated on `main`:
    - **Local Mode:** Ollama (`127.0.0.1`) with grammar-constrained **Structured JSON Schema** decoding.
    - **Cloud / BYOK Mode (`Gemini`, `Claude`, `OpenAI`, `Groq`):** users enter their API Key once in **"Validar e Conectar"**; FastAPI verifies the credential against `/v1/models` (also auto-discovering allowed models for the sidebar dropdown), seals it in RAM with **Fernet** (`LLMSessionVault`), immediately clears the browser input (`clear_on_submit=True`), and issues a temporary **opaque token (`X-LLM-Session-Token`)** with **sliding TTL** (default 20 min) and explicit revocation. External BYOK adapters include **automatic backoff retry** for transient `503`/`429` upstream spikes and timeouts.
    - **Deterministic Agent Scaffolding:** closed 4-tool allowlist (`get_overview`, `compare_groups`, `predict_delay_risk`, `get_model_evaluation`), `Context Resolver`, `Time Resolver`, `QueryFunnel`, `Result Slicer`, protocol self-correction (`CA-AGENT-02`), and factual fidelity guard against label swaps.
-4. **Adaptive Persistence & Async Evaluation:**
-   - Automatically uses **PostgreSQL** when `POSTGRES_DSN` is available, or thread-safe **`InMemoryStore`** with FIFO eviction (deleting old CSVs and `.joblib` files from disk) in DB-free deployments such as Render Free.
+4. **Adaptive Persistence, Concurrency Telemetry & Async Evaluation:**
+   - Automatically uses **PostgreSQL** when `POSTGRES_DSN` is available, or thread-safe **`InMemoryStore`** with FIFO eviction in DB-free deployments such as Render Free.
+   - Emits sanitized single-line JSON `http_request` + `runtime_summary` logs to `stdout` (visible privately in Render Dashboard Logs on `429`/`503`/`5xx` and every 25 requests), keeps `GET /api/v1/metrics/runtime` fail-closed (`404` unless `ADMIN_METRICS_TOKEN` is set) and the sidebar expander local-only, and includes `scripts/test_concurrency.py`.
 
 ---
 
@@ -40,7 +41,7 @@ Key production capabilities consolidated on `main`:
 - [**Requirements Specification & Acceptance Criteria (`docs-en/requirements.md`)**](requirements.md)  
   Consolidated scope, Business Rules (`RN-01`–`RN-10`), Functional/Non-Functional Requirements, and Branch DoD.
 - [**Software Architecture & Technical Contracts (`docs-en/architecture.md`)**](architecture.md)  
-  Python Modular Monolith, REST `/api/v1` contracts (including `/llm/session` and `/health`), single-container Docker/Render topology, and ADRs (`ADR-01`–`ADR-11`).
+  Python Modular Monolith, REST `/api/v1` contracts (including `/llm/session` and `/health`), single-container Docker/Render topology, and ADRs (`ADR-01`–`ADR-12`).
 - [**Data Dictionary & Delay Rules (`docs-en/data_dictionary.md`)**](data_dictionary.md)  
   Formal delay equation, 12-column schema, leakage policy, Level 0 upload security + Level 2 validation rules, and Kaggle ETL adapter.
 - [**ML Experiments & Parameterization (`docs-en/ml_experiments.md`)**](ml_experiments.md)  
@@ -115,8 +116,13 @@ docker compose up -d --build
 docker logs -f ai-ops-copilot
 ```
 
-### 5. Run Automated Tests (`pytest`)
+### 5. Run Automated Tests (`pytest`) & Concurrency Script
 ```powershell
 .\venv\Scripts\pytest.exe -v
 ```
-*(**35 passing tests** using `MockLLMProvider`, `httpx.MockTransport`, and in-memory stores — no live Ollama, PostgreSQL, or real API keys required.)*
+*(**41 passing tests** using `MockLLMProvider`, `httpx.MockTransport`, concurrency barriers, and in-memory stores — no live Ollama, PostgreSQL, or real API keys required.)*
+
+Run the reproducible concurrency check against a local or Docker API instance:
+```powershell
+.\venv\Scripts\python.exe scripts\test_concurrency.py --base-url http://127.0.0.1:8000/api/v1 --orders 2000
+```

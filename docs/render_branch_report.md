@@ -1,7 +1,7 @@
 # Relatório de Cloud, Docker e Deploy no Render (Origem: `upload-on-render` -> `main`)
 
 > **Status:** **Integrada à `main` (`3f56ef6`) e Publicada ao Vivo no Render** — [**https://ai-ops-copilot-0xpk.onrender.com/**](https://ai-ops-copilot-0xpk.onrender.com/)  
-> **Suíte de Testes:** **35 passed** (`pytest -v`) e `py_compile` limpo  
+> **Suíte de Testes:** **41 passed** (`pytest -v`) e `py_compile` limpo  
 > **Memória em Container Docker (512 MB cap):** Pico medido em **430 MB** durante treino completo de 6 modelos em 10.000 linhas  
 > **Validação ao Vivo (Modo Cloud Sem Banco + Gemini BYOK):** **100,0% (5/5)** no Teste Rápido (`6,14 s` média | `12,55 s` P95) + endurecimento contra picos transitórios `HTTP 503`/`429` em produção.
 
@@ -76,6 +76,11 @@ Adaptar o **AI Ops Copilot** — originalmente concebido para execução 100% lo
 - **Imagem enxuta e segura ([`Dockerfile`](../Dockerfile)):** construída sobre `python:3.11-slim` (~130 MB base), instala apenas `libgomp1` (requisito OpenMP do XGBoost), usa cache de camada (`COPY requirements.txt` antes do código), cria grupo/usuário dedicados sem privilégios de `root` (`groupadd --system appgroup && useradd --system --gid appgroup --create-home appuser`), usa `CMD ["python", "scripts/run_app.py"]` em forma `exec` para entregar `SIGTERM` ao PID 1 e define `HEALTHCHECK` duplo (`/api/v1/health` na porta `8000` e `/_stcore/health` na porta `$PORT`).
 - **Contexto enxuto ([`.dockerignore`](../.dockerignore)) e limite de RAM ([`docker-compose.yml`](../docker-compose.yml)):** exclui `venv/`, `.git/`, `tests/`, `docs/`, CSVs e `.joblib` locais; testado localmente sob `mem_limit: 512m` com **pico medido de 430 MB** durante treino completo de 6 modelos em 10.000 linhas (~82 MB de margem abaixo do teto de 512 MB do Render Free).
 - **Deploy em Produção (`https://ai-ops-copilot-0xpk.onrender.com/`):** publicado como Web Service (Runtime: Docker, Branch: `main`, Health Check Path: `/_stcore/health`, `DEPLOY_MODE=cloud`, `STORAGE_BACKEND=memory`, `LLM_SESSION_TTL_SECONDS=1200`), mantendo o FastAPI privado em `127.0.0.1:8000` e expondo apenas o Streamlit em `0.0.0.0:$PORT`.
+
+### 3.5. Monitoramento de Concorrência e Observabilidade Privada (Fase 6.3a)
+- **Logs JSON sanitizados em `stdout` (`observability/logging.py`):** cada requisição HTTP emite `http_request` com `timestamp`, `method`, `path` (sem query strings), `normalized_path`, `status_code`, `duration_ms`, `in_flight` e `rss_mb`, além de `runtime_summary` automático em eventos `429`/`503`/`5xx` e a cada 25 requisições — visível apenas na aba **Logs** do painel do Render, sem registrar headers, API Keys, tokens ou payloads.
+- **Endpoints *fail-closed* em nuvem (`observability/metrics.py` + `api/main.py`):** `/api/v1/health` omite `rss_mb` e `in_flight_requests` em `DEPLOY_MODE=cloud`, e `GET /api/v1/metrics/runtime` retorna `404` por padrão em cloud (só liberando mediante header `X-Admin-Token` validado com `secrets.compare_digest` se `ADMIN_METRICS_TOKEN` estiver definido no ambiente).
+- **Ferramentas locais de operação:** o expander **Telemetria & Concorrência** na sidebar aparece apenas em `DEPLOY_MODE=local`, e [`scripts/test_concurrency.py`](../scripts/test_concurrency.py) automatiza rajadas paralelas + disputa de semáforo (suportando `--admin-token` / `ADMIN_METRICS_TOKEN`).
 
 ---
 

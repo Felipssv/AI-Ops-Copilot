@@ -1,7 +1,7 @@
 # Cloud, Docker & Render Deployment Report (Merged `upload-on-render` -> `main`)
 
 > **Status:** **Merged into `main` (`3f56ef6`) & Deployed Live on Render** — [**https://ai-ops-copilot-0xpk.onrender.com/**](https://ai-ops-copilot-0xpk.onrender.com/)  
-> **Test Suite:** **35 passed** (`pytest -v`) and clean `py_compile`  
+> **Test Suite:** **41 passed** (`pytest -v`) and clean `py_compile`  
 > **Docker RAM Budget (512 MB cap):** Measured peak of **430 MB** during full 6-model ML training on 10,000 rows  
 > **Live Cloud Validation (DB-Free + Gemini BYOK Quick Suite):** **100.0% (5/5)** (`6.14 s` avg | `12.55 s` P95) + post-deploy `HTTP 503`/`429` transient backoff retry.
 
@@ -68,6 +68,11 @@ Prepare **AI Ops Copilot** — originally built for 100% local execution with Po
 - **Hardened slim image ([`Dockerfile`](../Dockerfile)):** based on `python:3.11-slim`, installs minimal `libgomp1` (OpenMP required by XGBoost), caches `pip install` layers before copying app code, creates a dedicated non-root system user (`groupadd --system appgroup && useradd --system --gid appgroup --create-home appuser`), uses exec-form `CMD ["python", "scripts/run_app.py"]` so PID 1 traps `SIGTERM`, and sets a dual `HEALTHCHECK` (`/api/v1/health` on `8000` + `/_stcore/health` on `$PORT`).
 - **Context slimming ([`.dockerignore`](../.dockerignore)) & 512 MB profiling ([`docker-compose.yml`](../docker-compose.yml)):** excludes `.git/`, `venv/`, `tests/`, `docs/`, local CSVs, and `.joblib` artifacts; locally verified under `mem_limit: 512m` with a measured **430 MB peak RAM** during full 6-model ML training on 10,000 rows (~82 MB headroom).
 - **Live Render Web Service (`https://ai-ops-copilot-0xpk.onrender.com/`):** single-container Docker Web Service on `main` (`Health Check Path: /_stcore/health`, `DEPLOY_MODE=cloud`, `STORAGE_BACKEND=memory`, `LLM_SESSION_TTL_SECONDS=1200`), keeping FastAPI private on `127.0.0.1:8000` and Streamlit public on `0.0.0.0:$PORT`.
+
+### 3.4. Private Production Concurrency Monitoring & Observability (Phase 6.3a)
+- **Sanitized JSON `stdout` logs (`observability/logging.py`):** streams `http_request` events (`timestamp`, `method`, `path` without query params, `normalized_path`, `status_code`, `duration_ms`, `in_flight`, `rss_mb`) plus automatic `runtime_summary` snapshots on `429`/`503`/`5xx` and every 25 requests — visible strictly in Render's private **Logs** tab, never logging headers, API keys, tokens, or payloads.
+- **Fail-closed cloud endpoints (`observability/metrics.py` + `api/main.py`):** `/api/v1/health` omits `rss_mb` and `in_flight_requests` in `DEPLOY_MODE=cloud`, and `GET /api/v1/metrics/runtime` returns `404` in cloud by default (or requires `X-Admin-Token` checked via `secrets.compare_digest` when `ADMIN_METRICS_TOKEN` is set).
+- **Local operator tooling:** the sidebar **Telemetria & Concorrência** expander renders only in `DEPLOY_MODE=local`, and [`scripts/test_concurrency.py`](../scripts/test_concurrency.py) automates parallel bursts + semaphore contention tests (with optional `--admin-token` / `ADMIN_METRICS_TOKEN`).
 
 ---
 

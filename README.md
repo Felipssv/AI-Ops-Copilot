@@ -8,7 +8,7 @@ Aplicação modular de **análise operacional, previsão de risco de atraso com 
 > *(Plano Free: caso a instância esteja hibernada após ~15 min de inatividade, o primeiro acesso leva ~40–60s para despertar. As abas de **Datasets & Qualidade**, **Analytics Operacional** e **Machine Learning** funcionam imediatamente sem banco externo nem API Key; para usar o **Copiloto IA** e o **Benchmark**, conecte sua própria chave **BYOK** na barra lateral.)*
 
 > **Branch Principal Consolidada (`main`):** Fases 0 a 6 Concluídas e em Produção (Dados 12 colunas + Adaptador Kaggle 43,8k pedidos, ML Comparativo com 6 Algoritmos + Baseline, Agente com Structured JSON + Trava de Fidelidade + Retry Automático `503`/`429`, Benchmark Assíncrono, PostgreSQL ou `InMemoryStore` FIFO, BYOK com **token opaco + Fernet em RAM + TTL deslizante** e Docker/Render).  
-> **Suíte de Testes:** **35 testes automatizados passando** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Benchmark Local (`qwen2.5:3b` CPU):** **100,0% (30/30)** (`14,82 s` média) | **Cloud Gemini BYOK (`gemini-flash-latest`):** **100,0% (5/5)** (`6,14 s` média) | **Docker 512 MB:** Pico medido em **430 MB** de RAM durante treino completo de ML.
+> **Suíte de Testes:** **41 testes automatizados passando** (`tests/unit`, `tests/integration`, `tests/end_to_end`) | **Benchmark Local (`qwen2.5:3b` CPU):** **100,0% (30/30)** (`14,82 s` média) | **Cloud Gemini BYOK (`gemini-flash-latest`):** **100,0% (5/5)** (`6,14 s` média) | **Docker 512 MB:** Pico medido em **430 MB** de RAM durante treino completo de ML.
 
 ---
 
@@ -64,7 +64,8 @@ Principais capacidades consolidadas em produção na `main`:
 | **Persistência** | PostgreSQL (local/produção) **ou** `InMemoryStore` com evicção FIFO (sem banco) |
 | **Provedores de LLM** | Ollama (`localhost` no modo local) + Gemini, Claude, OpenAI e Groq (BYOK com retry `503`/`429`) |
 | **Empacotamento & Deploy** | Docker (`python:3.11-slim`, não-root `appuser`, `libgomp1`) · Render Web Service (Free 512 MB) |
-| **Testes Automatizados** | `pytest` (**35 testes**: unitários, integração e E2E) |
+| **Observabilidade & Concorrência** | Logs JSON em `stdout` (`http_request` + `runtime_summary` privado no Render), `/api/v1/metrics/runtime` (local ou via `ADMIN_METRICS_TOKEN`), expander local e `scripts/test_concurrency.py` |
+| **Testes Automatizados** | `pytest` (**41 testes**: unitários, integração, concorrência e E2E) |
 
 ---
 
@@ -197,12 +198,17 @@ docker build -t ai-ops-copilot:1.0 .
 docker run -d --name ai-ops-copilot -p 8501:8501 --memory=512m ai-ops-copilot:1.0
 ```
 
-### 6. Executar os Testes Automatizados (`pytest`)
+### 6. Executar os Testes Automatizados (`pytest`) e Stress de Concorrência
 
 ```powershell
 .\venv\Scripts\pytest.exe -v
 ```
-*(**35 testes** rodando sem necessidade de Ollama, PostgreSQL ou chaves externas reais.)*
+*(**41 testes** rodando sem necessidade de Ollama, PostgreSQL ou chaves externas reais — incluindo concorrência de semáforos, rate limit, logs JSON, fail-closed em cloud e RSS.)*
+
+Para testar concorrência real contra a API local ou container Docker (512 MB):
+```powershell
+.\venv\Scripts\python.exe scripts\test_concurrency.py --base-url http://127.0.0.1:8000/api/v1 --orders 2000
+```
 
 ---
 
@@ -210,5 +216,6 @@ docker run -d --name ai-ops-copilot -p 8501:8501 --memory=512m ai-ops-copilot:1.
 
 - [x] **Fase 0 a 5 (`main`):** Requisitos, Dados (12 colunas + Kaggle), ML (6 algoritmos + baseline), Agente Local (Structured JSON + trava factual -> **100% no benchmark**), PostgreSQL, FastAPI e Streamlit.
 - [x] **Fase 6.1 (Cloud & Segurança BYOK -> `main`):** Modo Cloud sem banco (`InMemoryStore` FIFO), onboarding vazio, multi-provedor BYOK (`Gemini`, `Claude`, `OpenAI`, `Groq`), cofre efêmero com token opaco Fernet + TTL deslizante, descoberta automática de modelos via `/v1/models` (`gemini-flash-latest` validado ao vivo com **100% / 5-5**), extração limpa de erros JSON, blindagem completa de upload CSV (12 colunas, 10 MB + corte seguro), travas de abas/modelo ausente e hardening de container (`SIGTERM` / `--server.maxUploadSize`).
-- [x] **Fase 6.2 (Docker, Render & Resiliência):** Criação de `Dockerfile` (`python:3.11-slim`, usuário non-root `appuser`, `libgomp1`, `HEALTHCHECK`), `.dockerignore`, `docker-compose.yml`, validação de pico em **430 MB** dentro do teto de **512 MB**, deploy em produção no Render ([`https://ai-ops-copilot-0xpk.onrender.com/`](https://ai-ops-copilot-0xpk.onrender.com/)) e retry automático com backoff para erros transitórios `503`/`429` em provedores BYOK (**35 testes aprovados**).
-- [ ] **Fase 6.3 (Opcional pós-deploy):** Testes operacionais ao vivo com chaves reais de `Claude`, `OpenAI` e `Groq` em produção e monitoramento de concorrência.
+- [x] **Fase 6.2 (Docker, Render & Resiliência):** Criação de `Dockerfile` (`python:3.11-slim`, usuário non-root `appuser`, `libgomp1`, `HEALTHCHECK`), `.dockerignore`, `docker-compose.yml`, validação de pico em **430 MB** dentro do teto de **512 MB**, deploy em produção no Render ([`https://ai-ops-copilot-0xpk.onrender.com/`](https://ai-ops-copilot-0xpk.onrender.com/)) e retry automático com backoff para erros transitórios `503`/`429` em provedores BYOK.
+- [x] **Fase 6.3a (Monitoramento & Concorrência):** Camada `src/ai_ops_copilot/observability/` (`logging.py` e `metrics.py`), logs estruturados JSON em `stdout` (`http_request` + `runtime_summary` automático em `429`/`503`/`5xx` e a cada 25 requisições para o painel privado do Render), `GET /api/v1/metrics/runtime` fechado por padrão em cloud (`404`, ou `X-Admin-Token` via `ADMIN_METRICS_TOKEN` com `secrets.compare_digest`), expander **Telemetria & Concorrência** restrito ao modo local, `scripts/test_concurrency.py` e **41 testes aprovados**.
+- [ ] **Fase 6.3b (Opcional futuro):** Testes operacionais ao vivo com chaves reais de `Claude`, `OpenAI` e `Groq` (atualmente apenas **Gemini** foi validado ao vivo; os demais provedores seguem cobertos por `MockTransport`).
