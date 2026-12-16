@@ -255,6 +255,7 @@ def _post_json_with_retry(
     max_retries: int = 2,
     base_backoff_seconds: float = 1.5,
     sleep_fn: Callable[[float], None] = time.sleep,
+    on_retry: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Executa POST JSON com retry curto em picos transitórios (503/429/timeout)."""
     attempts = max(0, int(max_retries)) + 1
@@ -263,12 +264,22 @@ def _post_json_with_retry(
             try:
                 resp = client.post(url, json=payload, headers=headers)
                 if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < attempts - 1:
+                    if on_retry is not None:
+                        try:
+                            on_retry(provider_name, f"http_{resp.status_code}")
+                        except Exception:
+                            pass
                     sleep_fn(base_backoff_seconds * (attempt + 1))
                     continue
                 resp.raise_for_status()
                 return resp.json()
             except _TRANSIENT_HTTP_ERRORS as exc:
                 if attempt < attempts - 1:
+                    if on_retry is not None:
+                        try:
+                            on_retry(provider_name, type(exc).__name__)
+                        except Exception:
+                            pass
                     sleep_fn(base_backoff_seconds * (attempt + 1))
                     continue
                 raise LLMUnavailableError(
@@ -584,6 +595,7 @@ class OpenAICompatibleAdapter:
         transport: httpx.BaseTransport | None = None,
         max_retries: int = 2,
         sleep_fn: Callable[[float], None] = time.sleep,
+        on_retry: Callable[[str, str], None] | None = None,
     ) -> None:
         normalized_provider = provider_name.strip().lower()
         if normalized_provider not in _OPENAI_COMPAT_ENDPOINTS:
@@ -605,6 +617,7 @@ class OpenAICompatibleAdapter:
         self._transport = transport
         self._max_retries = max_retries
         self._sleep_fn = sleep_fn
+        self._on_retry = on_retry
 
     def health_check(self) -> bool:
         return bool(self._api_key)
@@ -642,6 +655,7 @@ class OpenAICompatibleAdapter:
                 transport=self._transport,
                 max_retries=self._max_retries,
                 sleep_fn=self._sleep_fn,
+                on_retry=self._on_retry,
             )
             raw_content = data["choices"][0]["message"]["content"]
             return LLMTurnResponse.model_validate_json(_extract_json_payload(raw_content))
@@ -668,6 +682,7 @@ class AnthropicAdapter:
         transport: httpx.BaseTransport | None = None,
         max_retries: int = 2,
         sleep_fn: Callable[[float], None] = time.sleep,
+        on_retry: Callable[[str, str], None] | None = None,
     ) -> None:
         clean_key = (api_key or "").strip()
         if not clean_key:
@@ -683,6 +698,7 @@ class AnthropicAdapter:
         self._transport = transport
         self._max_retries = max_retries
         self._sleep_fn = sleep_fn
+        self._on_retry = on_retry
 
     def health_check(self) -> bool:
         return bool(self._api_key)
@@ -746,6 +762,7 @@ class AnthropicAdapter:
                 transport=self._transport,
                 max_retries=self._max_retries,
                 sleep_fn=self._sleep_fn,
+                on_retry=self._on_retry,
             )
             blocks = data.get("content", [])
             text_block = next(
@@ -772,6 +789,7 @@ def create_llm_provider(
     *,
     allow_local_ollama: bool = True,
     ollama_fallback: LLMProvider | None = None,
+    on_retry: Callable[[str, str], None] | None = None,
 ) -> LLMProvider:
     """Instancia o provedor de LLM autorizado pela allowlist (local Ollama ou BYOK em nuvem)."""
     normalized = (provider_name or "").strip().lower()
@@ -793,10 +811,15 @@ def create_llm_provider(
         return OllamaAdapter(model_name=resolved_model)
 
     if normalized == "claude":
-        return AnthropicAdapter(api_key=api_key or "", model_name=resolved_model)
+        return AnthropicAdapter(
+            api_key=api_key or "",
+            model_name=resolved_model,
+            on_retry=on_retry,
+        )
 
     return OpenAICompatibleAdapter(
         provider_name=normalized,
         api_key=api_key or "",
         model_name=resolved_model,
+        on_retry=on_retry,
     )

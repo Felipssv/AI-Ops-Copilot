@@ -195,3 +195,11 @@ class InMemoryStore:
     def list_benchmark_runs(self) -> list[dict[str, Any]]:
         with self._lock:
             return list(reversed(self._benchmarks))
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "datasets": len(self._datasets),
+                "models": len(self._models),
+                "experiments": len(self._experiments),
+            }
