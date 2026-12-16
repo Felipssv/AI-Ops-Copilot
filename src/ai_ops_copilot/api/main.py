@@ -2,6 +2,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import secrets
 import threading
 import time
 from typing import Any, Callable
@@ -71,6 +72,13 @@ from ai_ops_copilot.evaluation.datasets import (
 from ai_ops_copilot.ml.artifacts import load_model_pipeline, save_model_pipeline
 from ai_ops_copilot.ml.inference import predict_order_delay_risk
 from ai_ops_copilot.ml.training import run_training_experiment
+from ai_ops_copilot.observability import (
+    RuntimeMetricsCollector,
+    configure_json_logger,
+    emit_http_access_log,
+    emit_runtime_summary_log,
+    get_process_rss_mb,
+)
 from ai_ops_copilot.persistence.database import InMemoryStore, PostgresStore
 
 load_dotenv()
@@ -147,9 +155,15 @@ def create_app(
     artifacts_dir: Path | str | None = None,
     deploy_mode: str | None = None,
     credential_verifier: Callable[[LLMProvider], Any] | None = None,
+    admin_metrics_token: str | None = None,
 ) -> FastAPI:
     resolved_deploy_mode = (deploy_mode or os.getenv("DEPLOY_MODE", "local")).strip().lower()
     is_cloud = resolved_deploy_mode == "cloud"
+    resolved_admin_token = (
+        admin_metrics_token
+        if admin_metrics_token is not None
+        else os.getenv("ADMIN_METRICS_TOKEN", "")
+    ).strip()
     max_upload_bytes = 10 * 1024 * 1024 if is_cloud else 25 * 1024 * 1024
     max_upload_rows = 10_000 if is_cloud else 100_000
     max_cached_dfs = 3 if is_cloud else 5
@@ -195,6 +209,11 @@ def create_app(
     app.state.session_rate_buckets = session_rate_buckets
     app.state.train_semaphore = threading.Semaphore(1 if is_cloud else 2)
     app.state.benchmark_semaphore = threading.Semaphore(1 if is_cloud else 2)
+    app.state.concurrency_lock = threading.Lock()
+    app.state.active_trains = 0
+    app.state.active_benchmarks = 0
+    app.state.metrics = RuntimeMetricsCollector()
+    app.state.access_logger = configure_json_logger()
 
     def get_store() -> Any:
         if app.state.store is None:
@@ -277,6 +296,7 @@ def create_app(
                 model_name=header_model or stored_model,
                 api_key=session_key,
                 allow_local_ollama=False,
+                on_retry=app.state.metrics.record_llm_retry,
             )
 
         header_provider = (request.headers.get("X-LLM-Provider") or "").strip().lower()
@@ -296,7 +316,94 @@ def create_app(
             api_key=header_api_key,
             allow_local_ollama=not is_cloud,
             ollama_fallback=app.state.llm_provider,
+            on_retry=app.state.metrics.record_llm_retry,
         )
+
+    def _build_runtime_snapshot() -> dict[str, Any]:
+        db = get_store()
+        if hasattr(db, "stats"):
+            store_stats = db.stats()
+            datasets_in_store = int(store_stats.get("datasets", 0))
+            models_in_store = int(store_stats.get("models", 0))
+        else:
+            datasets_in_store = len(db.list_datasets())
+            models_in_store = 1 if db.get_active_model() is not None else 0
+
+        with app.state.cache_lock:
+            cached_dfs = len(app.state.validated_df_cache)
+            cached_models = len(app.state.model_pipeline_cache)
+        with app.state.benchmark_jobs_lock:
+            running_jobs = sum(
+                1 for job in app.state.benchmark_jobs.values() if job.get("status") == "running"
+            )
+        with app.state.concurrency_lock:
+            active_trains = app.state.active_trains
+            active_benchmarks = app.state.active_benchmarks
+
+        return app.state.metrics.snapshot(
+            deploy_mode=resolved_deploy_mode,
+            storage_backend=app.state.storage_backend,
+            active_trains=active_trains,
+            active_benchmarks=active_benchmarks,
+            running_benchmark_jobs=running_jobs,
+            active_byok_sessions=app.state.llm_session_vault.active_count(),
+            datasets_in_store=datasets_in_store,
+            models_in_store=models_in_store,
+            cached_dataframes=cached_dfs,
+            cached_models=cached_models,
+            memory_limit_mb=512.0 if is_cloud else None,
+        )
+
+    @app.middleware("http")
+    async def telemetry_middleware(request: Request, call_next: Any) -> Any:
+        raw_path = request.url.path
+        is_probe = app.state.metrics.on_request_start(raw_path)
+        started = time.perf_counter()
+        status_code = 500
+        response = None
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            duration_ms = (time.perf_counter() - started) * 1000.0
+            meta = app.state.metrics.on_request_end(
+                raw_path,
+                status_code,
+                duration_ms,
+                is_probe=is_probe,
+            )
+            if response is not None:
+                response.headers["X-Response-Time-Ms"] = f"{duration_ms:.2f}"
+            if not is_probe or status_code >= 400:
+                emit_http_access_log(
+                    app.state.access_logger,
+                    method=request.method,
+                    path=raw_path,
+                    normalized_path=meta["normalized_path"],
+                    status_code=status_code,
+                    duration_ms=duration_ms,
+                    in_flight=meta["in_flight"],
+                    rss_mb=meta["rss_mb"],
+                )
+                summary_trigger: str | None = None
+                if status_code == 429:
+                    summary_trigger = "status_429"
+                elif status_code == 503:
+                    summary_trigger = "status_503"
+                elif status_code >= 500:
+                    summary_trigger = "status_5xx"
+                elif not is_probe and meta.get("total_requests", 0) > 0 and meta["total_requests"] % 25 == 0:
+                    summary_trigger = "periodic_25"
+                if summary_trigger is not None:
+                    try:
+                        emit_runtime_summary_log(
+                            app.state.access_logger,
+                            trigger=summary_trigger,
+                            snapshot=_build_runtime_snapshot(),
+                        )
+                    except Exception:
+                        pass
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
@@ -321,7 +428,7 @@ def create_app(
     @app.get("/api/v1/health")
     def health() -> dict[str, Any]:
         db = get_store()
-        return {
+        payload: dict[str, Any] = {
             "status": "ok",
             "deploy_mode": resolved_deploy_mode,
             "storage_backend": app.state.storage_backend,
@@ -329,6 +436,38 @@ def create_app(
             "max_upload_rows": max_upload_rows,
             "has_active_model": db.get_active_model() is not None,
         }
+        if not is_cloud:
+            payload["rss_mb"] = get_process_rss_mb()
+            payload["in_flight_requests"] = app.state.metrics.in_flight_count()
+        return payload
+
+    @app.get("/api/v1/metrics/runtime", response_model=None)
+    def runtime_metrics(request: Request) -> dict[str, Any] | JSONResponse:
+        if is_cloud:
+            if not resolved_admin_token:
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "error": {
+                            "code": "NOT_FOUND",
+                            "message": "Endpoint não disponível neste ambiente.",
+                            "details": {},
+                        }
+                    },
+                )
+            provided = (request.headers.get("X-Admin-Token") or "").strip()
+            if not provided or not secrets.compare_digest(provided, resolved_admin_token):
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "error": {
+                            "code": "FORBIDDEN",
+                            "message": "Token administrativo inválido ou ausente.",
+                            "details": {},
+                        }
+                    },
+                )
+        return _build_runtime_snapshot()
 
     @app.post("/api/v1/datasets/generate", status_code=201, response_model=DatasetGenerationResult)
     def generate_dataset(config: SyntheticDatasetConfig) -> DatasetGenerationResult:
@@ -463,10 +602,13 @@ def create_app(
     @app.post("/api/v1/ml/experiments", status_code=201, response_model=ExperimentReport)
     def train_experiment(req: TrainExperimentRequest) -> ExperimentReport:
         if not app.state.train_semaphore.acquire(blocking=False):
+            app.state.metrics.record_rejection("train_busy")
             raise DomainError(
                 code="TOO_MANY_REQUESTS",
                 message="Já existe um treinamento de ML em andamento. Aguarde a conclusão para iniciar outro.",
             )
+        with app.state.concurrency_lock:
+            app.state.active_trains += 1
         try:
             db = get_store()
             valid_df = load_validated_df(req.dataset_id)
@@ -488,6 +630,8 @@ def create_app(
             db.save_experiment(report, model_id=model_id, artifact_path=str(artifact_path))
             return report
         finally:
+            with app.state.concurrency_lock:
+                app.state.active_trains = max(0, app.state.active_trains - 1)
             app.state.train_semaphore.release()
 
     @app.get("/api/v1/ml/experiments/{experiment_id}", response_model=ExperimentReport)
@@ -531,6 +675,7 @@ def create_app(
             ]
             if len(bucket) >= max_attempts:
                 app.state.session_rate_buckets[client_host] = bucket
+                app.state.metrics.record_rejection("session_rate_limited")
                 raise DomainError(
                     code="TOO_MANY_REQUESTS",
                     message="Muitas tentativas de conexão BYOK em sequência. Aguarde 1 minuto e tente novamente.",
@@ -674,10 +819,13 @@ def create_app(
     @app.post("/api/v1/benchmarks/agent", response_model=BenchmarkReport)
     def run_agent_benchmark(req: BenchmarkRequest, request: Request) -> BenchmarkReport:
         if not app.state.benchmark_semaphore.acquire(blocking=False):
+            app.state.metrics.record_rejection("benchmark_busy")
             raise DomainError(
                 code="TOO_MANY_REQUESTS",
                 message="Já existe um benchmark em execução. Aguarde o término para iniciar outro.",
             )
+        with app.state.concurrency_lock:
+            app.state.active_benchmarks += 1
         try:
             provider = resolve_request_llm_provider(request)
             db = get_store()
@@ -700,6 +848,8 @@ def create_app(
             )
             return report
         finally:
+            with app.state.concurrency_lock:
+                app.state.active_benchmarks = max(0, app.state.active_benchmarks - 1)
             app.state.benchmark_semaphore.release()
 
     @app.post(
@@ -711,10 +861,13 @@ def create_app(
         req: BenchmarkRequest, request: Request
     ) -> BenchmarkJobStatus:
         if not app.state.benchmark_semaphore.acquire(blocking=False):
+            app.state.metrics.record_rejection("benchmark_busy")
             raise DomainError(
                 code="TOO_MANY_REQUESTS",
                 message="Já existe um benchmark em execução. Aguarde o término para iniciar outro.",
             )
+        with app.state.concurrency_lock:
+            app.state.active_benchmarks += 1
         worker_started = False
         try:
             provider = resolve_request_llm_provider(request)
@@ -791,6 +944,8 @@ def create_app(
                         job["error"] = safe_err
                         job["finished_at"] = datetime.now(timezone.utc).isoformat()
                 finally:
+                    with app.state.concurrency_lock:
+                        app.state.active_benchmarks = max(0, app.state.active_benchmarks - 1)
                     app.state.benchmark_semaphore.release()
 
             worker = threading.Thread(
@@ -803,6 +958,8 @@ def create_app(
             return BenchmarkJobStatus(**initial_state)
         finally:
             if not worker_started:
+                with app.state.concurrency_lock:
+                    app.state.active_benchmarks = max(0, app.state.active_benchmarks - 1)
                 app.state.benchmark_semaphore.release()
 
     @app.get(
